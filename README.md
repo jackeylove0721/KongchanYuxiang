@@ -1,0 +1,39 @@
+[README.md](https://github.com/user-attachments/files/35965256/README.md)
+# 空蝉余响 · Utsusemi Echo
+
+一款基于 **Kotlin + Jetpack Compose + Media3** 打造的 Android 原生音乐播放器，采用深色毛玻璃视觉风格，支持 Material You 动态取色、自定义洛雪（LX Music）`.js` 音源、网易云账号联动、ColorOS 流体云实时歌词与 GitHub Releases 应用内自动更新。
+
+---
+
+## 核心功能
+
+- **沉浸式界面与交互**：深色毛玻璃风格，支持 Android 12+ 壁纸动态取色（Material You）；底部胶囊导航栏支持按住左右滑屏快切「主页 / 歌单 / 排行榜 / 设置」。
+- **播放与居中滚动歌词**：基于 Media3（ExoPlayer + `MediaSessionService`）后台播放与媒体通知栏控制；全屏播放页支持双语实时歌词在视口中部自动居中滚动、点击单句跳转。
+- **自定义音源引擎**：支持导入洛雪（LX Music）`.js` 脚本音源（内置无头 WebView + OkHttp 桥接）与 JSON/HTTP 模板音源，启用后自动优先解析。
+- **网易云音乐联动**：支持扫码登录 / 网页登录 / Cookie 登录，同步个人歌单，并支持 **网易云心动模式**（账号红心智能推荐 + 相似歌曲兜底续播）。
+- **ColorOS 流体云实时歌词**：通过标准 `MediaSession`、`lyricInfo` 协议与封面加载器将实时歌词与专辑封面同步至系统流体云媒体卡片。
+- **个性扩展**：支持导入本地相册或网络图片替换单曲/整张专辑封面；支持点击歌曲中的歌手名称直达歌手主页查看热门单曲与专辑。
+- **应用内更新**：自动检测 `jackeylove0721/KongchanYuxiang` 的 GitHub Releases 新版本，支持应用内进度下载（可配加速镜像）与一键覆盖安装。
+
+---
+
+## 技术栈
+
+- **语言与构建**：Kotlin 2.3.20 / AGP 9.0.1 / JVM 17 / `minSdk 26` / `targetSdk 35`
+- **UI 与导航**：Jetpack Compose / Material 3 / Navigation 3 / Coil
+- **媒体与网络**：Media3（ExoPlayer + Session）/ OkHttp / Retrofit / `kotlinx-serialization-json`
+- **本地存储与工具**：DataStore Preferences / ZXing Core
+
+---
+
+## 本地构建
+
+```powershell
+# 运行单元测试
+.\gradlew.bat :app:testDebugUnitTest --console=plain
+
+# 打 Debug 安装包（输出位于 app/build/outputs/apk/debug/app-debug.apk）
+.\gradlew.bat :app:assembleDebug --console=plain
+```
+
+> 说明：项目默认不包含内置在线版权音源，可在 **设置 → 自定义音源管理** 中自行导入 `.js` 或 `.json` 音源配置后使用。
