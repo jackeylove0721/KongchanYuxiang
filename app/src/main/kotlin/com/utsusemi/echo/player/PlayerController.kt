@@ -1,0 +1,534 @@
+package com.utsusemi.echo.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.utsusemi.echo.data.MusicRepository
+import com.utsusemi.echo.model.LyricLine
+import com.utsusemi.echo.model.PlayMode
+import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.effectiveCoverUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PlaybackState(
+  val currentSong: Song? = null,
+  val queue: List<Song> = emptyList(),
+  val currentIndex: Int = -1,
+  val isPlaying: Boolean = false,
+  val isBuffering: Boolean = false,
+  val positionMs: Long = 0L,
+  val durationMs: Long = 0L,
+  val playMode: PlayMode = PlayMode.ORDER,
+  val lyrics: List<LyricLine> = emptyList(),
+  val isLyricsLoading: Boolean = false,
+  val errorMessage: String? = null,
+  val isHeartbeatLoading: Boolean = false,
+)
+
+/** App-wide playback state and commands. Construct and call on the main thread. */
+class PlayerController(
+  context: Context,
+  private val musicRepository: MusicRepository,
+) {
+  private val context = context.applicationContext
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val _state = MutableStateFlow(PlaybackState())
+  val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+  private var controller: MediaController? = null
+  private var controllerFuture: ListenableFuture<MediaController>? = null
+  private var pendingTrack: Song? = null
+  // Null when there is no pending connection or URL resolution for the selected track.
+  private var pendingPlayWhenReady: Boolean? = null
+  private var trackLoadJob: Job? = null
+  private var lyricsJob: Job? = null
+  private var heartbeatJob: Job? = null
+  private val shuffleHistory = ArrayDeque<Int>()
+  private var hasMediaItem = false
+  private var released = false
+
+  private val playerListener = object : Player.Listener {
+    override fun onEvents(player: Player, events: Player.Events) {
+      if (!hasMediaItem || player !== controller) return
+      updatePlayerState(player)
+      if (
+        events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
+        player.playbackState == Player.STATE_ENDED &&
+        player.playWhenReady
+      ) {
+        handleTrackEnded(player)
+      }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+      if (!hasMediaItem) return
+      Log.w(TAG, "Media3 playback failed", error)
+      showPlaybackError(PLAYBACK_ERROR)
+    }
+  }
+
+  init {
+    connect()
+    scope.launch {
+      state.map { it.isPlaying }.distinctUntilChanged().collectLatest { isPlaying ->
+        while (isPlaying) {
+          delay(200L)
+          controller?.let(::updatePlayerState)
+        }
+      }
+    }
+    scope.launch {
+      state.map { current -> current.queue.takeIf { current.needsHeartbeatPrefetch() } }
+        .distinctUntilChanged()
+        .collectLatest { queue ->
+          if (queue != null) prefetchHeartbeatSongs(queue)
+        }
+    }
+  }
+
+  private fun connect() {
+    if (released || controllerFuture != null) return
+    val sessionToken = SessionToken(context, ComponentName(context, EchoPlaybackService::class.java))
+    val future = MediaController.Builder(context, sessionToken)
+      .setListener(object : MediaController.Listener {
+        override fun onDisconnected(disconnected: MediaController) {
+          if (controller !== disconnected) return
+          disconnected.removeListener(playerListener)
+          controller = null
+          controllerFuture = null
+          pendingTrack = null
+          hasMediaItem = false
+          cancelTrackJobs()
+          _state.update {
+            it.copy(
+              isPlaying = false,
+              isBuffering = false,
+              isLyricsLoading = false,
+              errorMessage = if (it.isPlaying || it.isBuffering) CONNECTION_ERROR else it.errorMessage,
+            )
+          }
+        }
+      })
+      .buildAsync()
+    controllerFuture = future
+    future.addListener({
+      if (controllerFuture === future) {
+        val connected = try {
+          future.get().also { check(it.isConnected) }
+        } catch (error: Exception) {
+          Log.w(TAG, "Could not connect to playback service", error)
+          controllerFuture = null
+          pendingTrack = null
+          showPlaybackError(CONNECTION_ERROR)
+          null
+        }
+        if (connected != null) {
+          controller = connected
+          connected.addListener(playerListener)
+          val request = pendingTrack
+          pendingTrack = null
+          request?.let { loadTrack(connected, it) }
+        }
+      }
+    }, ContextCompat.getMainExecutor(context))
+  }
+
+  fun playTrack(song: Song, queue: List<Song> = listOf(song)) {
+    val index = queue.indexOf(song).takeIf { it >= 0 }
+      ?: queue.indexOfFirst { it.id == song.id && it.source == song.source }
+    if (index < 0) {
+      playQueue(listOf(song) + queue)
+    } else {
+      playQueue(queue.toMutableList().apply { this[index] = song }, index)
+    }
+  }
+
+  fun playQueue(songs: List<Song>, startIndex: Int = 0) {
+    if (released || startIndex !in songs.indices) return
+    heartbeatJob?.cancel()
+    heartbeatJob = null
+    shuffleHistory.clear()
+    selectTrack(songs.toList(), startIndex)
+  }
+
+  fun playQueueIndex(index: Int) {
+    val current = state.value
+    if (released || index !in current.queue.indices) return
+    if (
+      current.playMode == PlayMode.SHUFFLE && hasMediaItem && index != current.currentIndex &&
+      shuffleHistory.lastOrNull() != current.currentIndex
+    ) {
+      if (shuffleHistory.size == MAX_SHUFFLE_HISTORY) shuffleHistory.removeFirst()
+      shuffleHistory.addLast(current.currentIndex)
+    }
+    selectTrack(current.queue, index)
+  }
+
+  private fun selectTrack(queue: List<Song>, index: Int, startPlayback: Boolean = true) {
+    pendingTrack = null
+    cancelTrackJobs()
+    // Keep the previous item in the service until the replacement is ready.
+    hasMediaItem = false
+    if (startPlayback) pendingPlayWhenReady = true
+    val song = queue[index]
+    _state.value = PlaybackState(
+      currentSong = song,
+      queue = queue,
+      currentIndex = index,
+      isBuffering = startPlayback,
+      durationMs = song.durationMs.coerceAtLeast(0L),
+      playMode = state.value.playMode,
+      isHeartbeatLoading = state.value.isHeartbeatLoading,
+    )
+
+    if (!startPlayback) {
+      controller?.pause()
+      return
+    }
+
+    val connected = controller
+    if (connected == null) {
+      pendingTrack = song
+      connect()
+    } else {
+      loadTrack(connected, song)
+    }
+  }
+
+  private fun loadTrack(connected: MediaController, song: Song) {
+    trackLoadJob = scope.launch {
+      try {
+        val mode = musicRepository.settings.first().audioSourceMode
+        val url = musicRepository.resolveAudioUrl(song, mode)
+        currentCoroutineContext().ensureActive()
+        if (url.isNullOrBlank()) {
+          connected.pause()
+          showPlaybackError("无法解析音频地址，请尝试切换音源")
+          return@launch
+        }
+
+        val coverUrl = song.effectiveCoverUrl(musicRepository.customCovers.first())
+        val metadata = MediaMetadata.Builder()
+          .setTitle(song.title)
+          .setArtist(song.artist)
+          .setAlbumTitle(song.album)
+        if (coverUrl.isNotBlank()) metadata.setArtworkUri(Uri.parse(coverUrl))
+        val mediaItem = MediaItem.Builder()
+          .setMediaId("${song.source}:${song.id}")
+          .setUri(url)
+          .setMediaMetadata(metadata.build())
+          .build()
+        val playWhenReady = pendingPlayWhenReady == true
+        pendingPlayWhenReady = null
+        if (!playWhenReady) connected.pause()
+        connected.setMediaItem(mediaItem)
+        hasMediaItem = true
+        connected.prepare()
+        if (playWhenReady) connected.play()
+        updatePlayerState(connected)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        Log.w(TAG, "Could not load track", error)
+        hasMediaItem = false
+        connected.pause()
+        showPlaybackError(PLAYBACK_ERROR)
+        return@launch
+      }
+
+      loadLyrics(song)
+      recordRecent(song)
+    }
+  }
+
+  private fun loadLyrics(song: Song) {
+    _state.update { it.copy(isLyricsLoading = true) }
+    lyricsJob = scope.launch {
+      val lyrics = try {
+        musicRepository.fetchLyrics(song)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        Log.w(TAG, "Could not load lyrics", error)
+        emptyList()
+      }
+      currentCoroutineContext().ensureActive()
+      _state.update { it.copy(lyrics = lyrics, isLyricsLoading = false) }
+    }
+  }
+
+  private suspend fun recordRecent(song: Song) {
+    try {
+      musicRepository.recordRecent(song)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      Log.w(TAG, "Could not save playback history", error)
+    }
+  }
+
+  private fun updatePlayerState(player: Player) {
+    if (!hasMediaItem) return
+    _state.update {
+      it.copy(
+        isPlaying = player.isPlaying,
+        isBuffering = player.playerError == null && player.playbackState == Player.STATE_BUFFERING,
+        positionMs = player.currentPosition.coerceAtLeast(0L),
+        durationMs = player.duration.takeIf { duration -> duration >= 0L }
+          ?: it.currentSong?.durationMs?.coerceAtLeast(0L) ?: 0L,
+      )
+    }
+  }
+
+  private fun handleTrackEnded(player: Player) {
+    val current = state.value
+    if (current.playMode == PlayMode.REPEAT_ONE) {
+      player.seekTo(0L)
+      player.play()
+      return
+    }
+
+    val next = nextIndex(current)
+    if (next == null) player.pause() else playQueueIndex(next)
+  }
+
+  private fun nextIndex(current: PlaybackState): Int? {
+    if (current.playMode != PlayMode.SHUFFLE) {
+      return (current.currentIndex + 1).takeIf { it in current.queue.indices }
+    }
+    return current.queue.indices.filterNot { current.isCurrentTrack(it) }.randomOrNull()
+  }
+
+  private fun PlaybackState.isCurrentTrack(index: Int): Boolean {
+    val current = currentSong ?: return false
+    val song = queue[index]
+    return song.id == current.id && song.source == current.source
+  }
+
+  fun togglePlayPause() {
+    val current = state.value
+    if (released || current.currentSong == null) return
+    val connected = controller
+    pendingPlayWhenReady?.let { playWhenReady ->
+      pendingPlayWhenReady = !playWhenReady
+      if (playWhenReady) connected?.pause()
+      return
+    }
+    if (connected == null || !hasMediaItem || connected.playerError != null) {
+      if (!current.isBuffering) playQueueIndex(current.currentIndex)
+      return
+    }
+    if (connected.playWhenReady && connected.playbackState != Player.STATE_ENDED) {
+      connected.pause()
+    } else {
+      if (connected.playbackState == Player.STATE_ENDED) connected.seekTo(0L)
+      connected.play()
+    }
+  }
+
+  fun skipNext() {
+    nextIndex(state.value)?.let(::playQueueIndex)
+  }
+
+  fun skipPrevious() {
+    val current = state.value
+    if (released) return
+    if (current.playMode != PlayMode.SHUFFLE) {
+      playQueueIndex(current.currentIndex - 1)
+      return
+    }
+    while (shuffleHistory.isNotEmpty()) {
+      val previous = shuffleHistory.removeLast()
+      if (!current.isCurrentTrack(previous)) {
+        selectTrack(current.queue, previous)
+        return
+      }
+    }
+  }
+
+  fun seekTo(positionMs: Long) {
+    val connected = controller ?: return
+    if (!hasMediaItem) return
+    val duration = connected.duration
+    val position = if (duration >= 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+    connected.seekTo(position)
+    updatePlayerState(connected)
+  }
+
+  fun startHeartbeatMode(seedSong: Song? = null, onResult: ((Boolean, String) -> Unit)? = null) {
+    if (released || state.value.isHeartbeatLoading) return
+    val seed = seedSong ?: state.value.currentSong
+    heartbeatJob?.cancel()
+    _state.update { it.copy(isHeartbeatLoading = true) }
+    heartbeatJob = scope.launch {
+      val message = try {
+        val (songs, fromNetEase) = loadHeartbeatSongs(seed)
+        if (songs.isEmpty()) {
+          null
+        } else {
+          val current = state.value
+          val currentSong = current.currentSong
+          val firstSong = songs.first()
+          if (
+            seedSong == null && current.isPlaying && currentSong != null &&
+            currentSong.source == firstSong.source && currentSong.id == firstSong.id
+          ) {
+            shuffleHistory.clear()
+            _state.value = current.copy(queue = songs, currentIndex = 0, playMode = PlayMode.HEARTBEAT)
+          } else {
+            _state.update { it.copy(playMode = PlayMode.HEARTBEAT) }
+            shuffleHistory.clear()
+            selectTrack(songs.toList(), 0)
+          }
+          if (fromNetEase) "已启动网易云账号心动模式" else "已启动心动模式（相似歌曲推荐）"
+        }
+      } finally {
+        _state.update { it.copy(isHeartbeatLoading = false) }
+      }
+      onResult?.invoke(message != null, message ?: "启动心动模式失败，请稍后重试")
+    }
+  }
+
+  private suspend fun loadHeartbeatSongs(seed: Song?): Pair<List<Song>, Boolean> = try {
+    musicRepository.loadHeartbeatSongs(seed).also { currentCoroutineContext().ensureActive() }
+  } catch (error: CancellationException) {
+    throw error
+  } catch (error: Exception) {
+    currentCoroutineContext().ensureActive()
+    Log.w(TAG, "Could not load Heartbeat recommendations", error)
+    emptyList<Song>() to false
+  }
+
+  private fun PlaybackState.needsHeartbeatPrefetch(): Boolean =
+    playMode == PlayMode.HEARTBEAT && !isHeartbeatLoading &&
+      currentIndex in queue.indices && currentIndex >= queue.lastIndex - 1
+
+  private suspend fun prefetchHeartbeatSongs(queue: List<Song>) {
+    val (songs, _) = loadHeartbeatSongs(queue.lastOrNull())
+    val current = state.value
+    if (!current.needsHeartbeatPrefetch() || current.queue != queue) return
+    val seen = queue.mapTo(mutableSetOf()) { it.source to it.id }
+    val unseen = songs.filter { seen.add(it.source to it.id) }
+    if (unseen.isNotEmpty()) _state.value = current.copy(queue = queue + unseen)
+  }
+
+  fun cyclePlayMode() {
+    shuffleHistory.clear()
+    _state.update { current ->
+      val nextMode = when (current.playMode) {
+        PlayMode.ORDER -> PlayMode.REPEAT_ONE
+        PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
+        PlayMode.SHUFFLE, PlayMode.HEARTBEAT -> PlayMode.ORDER
+      }
+      current.copy(playMode = nextMode)
+    }
+  }
+
+  fun removeFromQueue(index: Int) {
+    val current = state.value
+    if (released || index !in current.queue.indices) return
+    val queue = current.queue.toMutableList().apply { removeAt(index) }.toList()
+    shuffleHistory.removeAll { it == index }
+    for (historyIndex in shuffleHistory.indices) {
+      val queuedIndex = shuffleHistory[historyIndex]
+      if (queuedIndex > index) shuffleHistory[historyIndex] = queuedIndex - 1
+    }
+    when {
+      queue.isEmpty() -> {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        pendingTrack = null
+        cancelTrackJobs()
+        clearMediaItem()
+        _state.value = PlaybackState(
+          playMode = current.playMode,
+          isHeartbeatLoading = false,
+        )
+      }
+      index == current.currentIndex -> {
+        val startPlayback = pendingPlayWhenReady ?: (hasMediaItem && controller?.playWhenReady == true)
+        selectTrack(queue, index.coerceAtMost(queue.lastIndex), startPlayback)
+      }
+      else -> {
+        val newIndex = if (index < current.currentIndex) current.currentIndex - 1 else current.currentIndex
+        _state.update { it.copy(queue = queue, currentIndex = newIndex) }
+      }
+    }
+  }
+
+  fun clearError() {
+    _state.update { it.copy(errorMessage = null) }
+  }
+
+  private fun showPlaybackError(message: String) {
+    pendingPlayWhenReady = null
+    _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = message) }
+  }
+
+  private fun cancelTrackJobs() {
+    pendingPlayWhenReady = null
+    trackLoadJob?.cancel()
+    lyricsJob?.cancel()
+    trackLoadJob = null
+    lyricsJob = null
+  }
+
+  private fun clearMediaItem() {
+    hasMediaItem = false
+    controller?.let {
+      it.pause()
+      it.stop()
+      it.clearMediaItems()
+    }
+  }
+
+  fun release() {
+    if (released) return
+    released = true
+    pendingTrack = null
+    pendingPlayWhenReady = null
+    shuffleHistory.clear()
+    scope.cancel()
+    controller?.removeListener(playerListener)
+    controller = null
+    val future = controllerFuture
+    controllerFuture = null
+    future?.let { MediaController.releaseFuture(it) }
+    hasMediaItem = false
+    _state.value = PlaybackState(playMode = state.value.playMode)
+  }
+
+  private companion object {
+    const val MAX_SHUFFLE_HISTORY = 32
+    const val TAG = "PlayerController"
+    const val CONNECTION_ERROR = "无法连接播放服务，请重试"
+    const val PLAYBACK_ERROR = "播放失败，请重试或切换音源"
+  }
+}

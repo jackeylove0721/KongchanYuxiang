@@ -1,0 +1,235 @@
+package com.utsusemi.echo.player
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.FlagSet
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommands
+import com.google.common.collect.ImmutableList
+import com.utsusemi.echo.EchoApp
+import com.utsusemi.echo.model.LyricLine
+import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.effectiveCoverUrl
+import com.utsusemi.echo.ui.player.activeLyricIndex
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+@OptIn(UnstableApi::class)
+class EchoPlaybackService : MediaSessionService() {
+  private lateinit var exoPlayer: ExoPlayer
+  private lateinit var forwardingPlayer: FluidCloudForwardingPlayer
+  private lateinit var bitmapLoader: EchoBitmapLoader
+  private lateinit var serviceScope: CoroutineScope
+  private var mediaSession: MediaSession? = null
+
+  private val sessionCallback = object : MediaSession.Callback {
+    override fun onConnect(
+      session: MediaSession,
+      controller: MediaSession.ControllerInfo,
+    ): MediaSession.ConnectionResult {
+      if (controller.packageName == packageName && controller.uid == applicationInfo.uid) {
+        return super.onConnect(session, controller)
+      }
+      return MediaSession.ConnectionResult.accept(SessionCommands.EMPTY, EXTERNAL_PLAYER_COMMANDS)
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    val audioAttributes = AudioAttributes.Builder()
+      .setUsage(C.USAGE_MEDIA)
+      .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+      .build()
+    exoPlayer = ExoPlayer.Builder(this)
+      .setAudioAttributes(audioAttributes, true)
+      .setHandleAudioBecomingNoisy(true)
+      .build()
+    forwardingPlayer = FluidCloudForwardingPlayer(exoPlayer)
+    bitmapLoader = EchoBitmapLoader(this)
+    val notificationProvider = FluidCloudNotificationProvider(this)
+    setMediaNotificationProvider(notificationProvider)
+    mediaSession = createSession()
+
+    val container = (application as EchoApp).container
+    serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    serviceScope.launch {
+      combine(
+        container.musicRepository.settings,
+        container.musicRepository.customCovers,
+        container.playerController.state,
+      ) { settings, covers, state ->
+        val song = state.currentSong
+        val activeLyric = if (settings.lyricIslandEnabled) {
+          state.lyrics.getOrNull(activeLyricIndex(state.lyrics, state.positionMs))
+        } else {
+          null
+        }
+        FluidCloudSnapshot(
+          enabled = settings.lyricIslandEnabled,
+          showBilingual = settings.showBilingualLyrics,
+          song = song,
+          effectiveCoverUrl = song?.effectiveCoverUrl(covers).orEmpty(),
+          lyrics = state.lyrics,
+          activeLyric = activeLyric,
+        )
+      }.distinctUntilChanged().collect { snapshot ->
+        val song = snapshot.song
+        if (song == null) {
+          notificationProvider.currentTickerText = null
+          forwardingPlayer.updateLiveMetadata(null)
+        } else {
+          val metadata = FluidCloudLyricHelper.buildFluidCloudMetadata(
+            song = song,
+            effectiveCoverUrl = snapshot.effectiveCoverUrl,
+            lyrics = snapshot.lyrics,
+            activeLyric = snapshot.activeLyric,
+            enabled = snapshot.enabled,
+            showBilingual = snapshot.showBilingual,
+          )
+          notificationProvider.currentTickerText = if (snapshot.enabled) {
+            snapshot.activeLyric?.text?.takeIf { it.isNotBlank() }
+          } else {
+            null
+          }
+          forwardingPlayer.updateLiveMetadata(metadata)
+        }
+      }
+    }
+  }
+
+  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession =
+    mediaSession ?: createSession().also { mediaSession = it }
+
+  private fun createSession(): MediaSession =
+    MediaSession.Builder(this, forwardingPlayer)
+      .setBitmapLoader(bitmapLoader)
+      .setCallback(sessionCallback)
+      .build()
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0) {
+      exoPlayer.stop()
+      exoPlayer.clearMediaItems()
+      // Closing the session disconnects clients that would otherwise keep the service bound.
+      mediaSession?.release()
+      mediaSession = null
+      stopSelf()
+    }
+  }
+
+  override fun onDestroy() {
+    serviceScope.cancel()
+    bitmapLoader.shutdown()
+    mediaSession?.release()
+    mediaSession = null
+    exoPlayer.release()
+    super.onDestroy()
+  }
+
+  private companion object {
+    val EXTERNAL_PLAYER_COMMANDS: Player.Commands = Player.Commands.Builder()
+      .addAll(
+        Player.COMMAND_PLAY_PAUSE,
+        Player.COMMAND_PREPARE,
+        Player.COMMAND_STOP,
+        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+        Player.COMMAND_SEEK_BACK,
+        Player.COMMAND_SEEK_FORWARD,
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+        Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+        Player.COMMAND_GET_TIMELINE,
+        Player.COMMAND_GET_METADATA,
+      )
+      .build()
+  }
+}
+
+private data class FluidCloudSnapshot(
+  val enabled: Boolean,
+  val showBilingual: Boolean,
+  val song: Song?,
+  val effectiveCoverUrl: String,
+  val lyrics: List<LyricLine>,
+  val activeLyric: LyricLine?,
+)
+
+@UnstableApi
+private class FluidCloudForwardingPlayer(delegate: Player) : ForwardingPlayer(delegate) {
+  private var liveMetadata: MediaMetadata? = null
+  private val trackedListeners = CopyOnWriteArraySet<Player.Listener>()
+
+  override fun getMediaMetadata(): MediaMetadata = liveMetadata ?: super.getMediaMetadata()
+
+  override fun addListener(listener: Player.Listener) {
+    trackedListeners.add(listener)
+    super.addListener(listener)
+  }
+
+  override fun removeListener(listener: Player.Listener) {
+    trackedListeners.remove(listener)
+    super.removeListener(listener)
+  }
+
+  fun updateLiveMetadata(metadata: MediaMetadata?) {
+    liveMetadata = metadata
+    val effective = metadata ?: super.getMediaMetadata()
+    val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+    trackedListeners.forEach { listener ->
+      listener.onMediaMetadataChanged(effective)
+      listener.onEvents(this, events)
+    }
+  }
+}
+
+@UnstableApi
+private class FluidCloudNotificationProvider(context: Context) : MediaNotification.Provider {
+  // Media3 1.5.1 makes DefaultMediaNotificationProvider.createNotification final.
+  private val delegate = DefaultMediaNotificationProvider(context)
+
+  @Volatile
+  var currentTickerText: String? = null
+
+  override fun createNotification(
+    mediaSession: MediaSession,
+    customLayout: ImmutableList<CommandButton>,
+    actionFactory: MediaNotification.ActionFactory,
+    onNotificationChangedCallback: MediaNotification.Provider.Callback,
+  ): MediaNotification {
+    val result = delegate.createNotification(mediaSession, customLayout, actionFactory) { updated ->
+      applyTickerText(updated)
+      onNotificationChangedCallback.onNotificationChanged(updated)
+    }
+    applyTickerText(result)
+    return result
+  }
+
+  override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
+    delegate.handleCustomCommand(session, action, extras)
+
+  private fun applyTickerText(result: MediaNotification) {
+    currentTickerText?.takeIf { it.isNotBlank() }?.let { result.notification.tickerText = it }
+  }
+}

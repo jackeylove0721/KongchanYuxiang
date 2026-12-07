@@ -1,0 +1,461 @@
+package com.utsusemi.echo.data
+
+import android.net.Uri
+import com.utsusemi.echo.data.local.UserMusicStore
+import com.utsusemi.echo.data.lx.LxScriptEngine
+import com.utsusemi.echo.data.remote.OnlineMusicApi
+import com.utsusemi.echo.data.remote.OnlineMusicException
+import com.utsusemi.echo.data.remote.withNetworkFallback
+import com.utsusemi.echo.model.AppSettings
+import com.utsusemi.echo.model.ArtistProfile
+import com.utsusemi.echo.model.AudioSourceMode
+import com.utsusemi.echo.model.CustomAudioSource
+import com.utsusemi.echo.model.CustomSourceType
+import com.utsusemi.echo.model.HomeFeed
+import com.utsusemi.echo.model.LyricLine
+import com.utsusemi.echo.model.NetEaseAccount
+import com.utsusemi.echo.model.NetEaseQrStatus
+import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.UserPlaylist
+import com.utsusemi.echo.model.albumCoverKey
+import com.utsusemi.echo.model.songCoverKey
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+
+class MusicRepository(
+  private val api: OnlineMusicApi = OnlineMusicApi(),
+  private val store: UserMusicStore,
+  private val lxScriptEngine: LxScriptEngine? = null,
+) {
+
+  private var cachedHomeFeed: HomeFeed? = null
+  private var cachedToplists: List<OnlinePlaylist>? = null
+  private val playlistDetailCache = ConcurrentHashMap<String, Pair<OnlinePlaylist, List<Song>>>()
+  private val lyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
+  private val artistProfileCache = ConcurrentHashMap<String, ArtistProfile>()
+  private val albumDetailCache = ConcurrentHashMap<String, Pair<OnlinePlaylist, List<Song>>>()
+
+  // ---------- home feed / charts ----------
+
+  suspend fun loadHomeFeed(forceRefresh: Boolean = false): HomeFeed {
+    if (!forceRefresh) cachedHomeFeed?.let { return it }
+
+    val cookie = store.currentNetEaseAccount().cookie
+    val featured = withNetworkFallback(emptyList()) { api.fetchRecommendedPlaylists(12, cookie) }
+
+    val hotSongs = loadPlaylistSongs(HOT_CHART_ID)
+    val risingSongs = loadPlaylistSongs(RISING_CHART_ID)
+    val newSongs = loadPlaylistSongs(NEW_SONGS_CHART_ID)
+
+    val feed = HomeFeed(
+      dailyPicks = hotSongs.ifEmpty { risingSongs },
+      featuredPlaylists = featured,
+      quickListenSongs = newSongs.ifEmpty { risingSongs },
+    )
+    currentCoroutineContext().ensureActive()
+    cachedHomeFeed = feed
+    return feed
+  }
+
+  suspend fun loadToplists(forceRefresh: Boolean = false): List<OnlinePlaylist> {
+    if (!forceRefresh) cachedToplists?.let { return it }
+    val toplists = withNetworkFallback(emptyList()) { api.fetchToplists(store.currentNetEaseAccount().cookie) }
+    currentCoroutineContext().ensureActive()
+    cachedToplists = toplists
+    return toplists
+  }
+
+  suspend fun loadPlaylistDetail(playlistId: String, limit: Int = 60, forceRefresh: Boolean = false): Pair<OnlinePlaylist, List<Song>> {
+    if (!forceRefresh) playlistDetailCache[playlistId]?.let { return it }
+    val detail = api.fetchPlaylistDetail(playlistId, limit, store.currentNetEaseAccount().cookie)
+    currentCoroutineContext().ensureActive()
+    playlistDetailCache[playlistId] = detail
+    return detail
+  }
+
+  private suspend fun loadPlaylistSongs(playlistId: String): List<Song> =
+    withNetworkFallback(emptyList()) { loadPlaylistDetail(playlistId).second }
+
+  // ---------- search ----------
+
+  suspend fun searchSongs(query: String, limit: Int = 30): List<Song> {
+    val trimmed = query.trim()
+    if (trimmed.isNotEmpty()) store.addSearchQuery(trimmed)
+    return api.searchSongs(trimmed, limit, store.currentNetEaseAccount().cookie)
+  }
+
+  // ---------- playback ----------
+
+  suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? {
+    if (song.audioUrl != null && song.source == "itunes") return song.audioUrl
+    val effectiveMode = mode ?: store.currentSettings().audioSourceMode
+    val customSources = store.currentCustomSources()
+    val enabledSources = customSources.filter { it.enabled }
+    val cookie = store.currentNetEaseAccount().cookie
+
+    // Hidden routing: any enabled custom source wins over the legacy mode, so an
+    // imported source keeps working even when the mode is still METING_PRIMARY.
+    if (enabledSources.isNotEmpty()) {
+      val customUrl = resolveViaCustomSources(song, enabledSources)
+      if (!customUrl.isNullOrBlank()) return customUrl
+    }
+
+    if (cookie.isNotBlank()) {
+      val accountUrl = withNetworkFallback(null) { api.resolveNetEaseEnhanceUrl(song.id, cookie) }
+      if (!accountUrl.isNullOrBlank()) return accountUrl
+    }
+
+    return api.resolveAudioUrl(song, effectiveMode, customSources, cookie)
+  }
+
+  private suspend fun resolveViaCustomSources(song: Song, sources: List<CustomAudioSource>): String? {
+    for (source in sources) {
+      val url = when (source.sourceType) {
+        CustomSourceType.LX_JS_SCRIPT ->
+          lxScriptEngine?.resolveMusicUrl(source, song, source.quality.ifBlank { "320k" })?.getOrNull()
+        CustomSourceType.HTTP_TEMPLATE ->
+          withNetworkFallback(null) { api.resolveCustomSourceUrl(source, song) }
+      }
+      if (!url.isNullOrBlank()) return url
+    }
+    return null
+  }
+
+  suspend fun fetchLyrics(song: Song, forceRefresh: Boolean = false): List<LyricLine> {
+    val key = "${song.source}:${song.id}"
+    if (!forceRefresh) lyricsCache[key]?.let { return it }
+    val lyrics = withNetworkFallback(emptyList()) {
+      api.fetchLyrics(song, store.currentNetEaseAccount().cookie)
+    }
+    currentCoroutineContext().ensureActive()
+    if (lyrics.isNotEmpty()) lyricsCache[key] = lyrics
+    return lyrics
+  }
+
+  suspend fun testSourceConnectivity(mode: AudioSourceMode): Pair<Boolean, String> =
+    api.testSourceConnectivity(
+      mode = mode,
+      customSources = store.currentCustomSources(),
+      neteaseCookie = store.currentNetEaseAccount().cookie,
+    )
+
+  // ---------- netease account ----------
+
+  suspend fun loginNetEaseWithCookie(rawCookie: String): Result<NetEaseAccount> {
+    val cookie = sanitizeCookie(rawCookie)
+    if (cookie.isEmpty()) {
+      return Result.failure(OnlineMusicException("Cookie 不能为空"))
+    }
+    return try {
+      val account = api.fetchNetEaseAccount(cookie)
+      if (account == null) {
+        Result.failure(OnlineMusicException("登录失败：Cookie 无效或已过期"))
+      } else {
+        store.saveNetEaseAccount(account)
+        Result.success(account)
+      }
+    } catch (exception: CancellationException) {
+      throw exception
+    } catch (exception: Exception) {
+      currentCoroutineContext().ensureActive()
+      Result.failure(exception)
+    }
+  }
+
+  suspend fun logoutNetEase() = store.clearNetEaseAccount()
+
+  suspend fun createNetEaseQrKey(): Result<String> = api.createNetEaseQrKey()
+
+  suspend fun pollNetEaseQrStatus(unikey: String): NetEaseQrStatus = api.pollNetEaseQrStatus(unikey)
+
+  suspend fun loadNetEaseUserPlaylists(): List<OnlinePlaylist> {
+    val account = store.currentNetEaseAccount()
+    if (!account.isLoggedIn || account.userId <= 0L) return emptyList()
+    return withNetworkFallback(emptyList()) {
+      api.fetchNetEaseUserPlaylists(account.userId, account.cookie)
+    }
+  }
+
+  // ---------- heartbeat mode ----------
+
+  /**
+   * Builds a heartbeat (心动模式) radio around [seedSong]. A NetEase sketch is
+   * preferred; when the private playmode endpoint is unavailable the songs are
+   * blended with shuffled local favourites so the queue never runs dry.
+   */
+  suspend fun loadHeartbeatSongs(seedSong: Song? = null): Pair<List<Song>, Boolean> {
+    val account = store.currentNetEaseAccount()
+    val playlists = loadNetEaseUserPlaylists()
+    val likedPlaylistId = (playlists.firstOrNull { it.specialType == 5 } ?: playlists.firstOrNull())?.id
+
+    val seed = resolveHeartbeatSeed(seedSong, account.isLoggedIn, likedPlaylistId)
+      ?: return emptyList<Song>() to false
+
+    val (netEaseSongs, fromNetEase) = withNetworkFallback(emptyList<Song>() to false) {
+      api.fetchHeartbeatPlaylist(seed.id, likedPlaylistId, account.cookie)
+    }
+    if (fromNetEase && netEaseSongs.isNotEmpty()) {
+      return netEaseSongs.distinctBy { it.source to it.id } to true
+    }
+
+    val localFavorites = withNetworkFallback(emptyList()) { store.favoriteSongs.first() }.shuffled()
+    val mixed = interleave(netEaseSongs, localFavorites)
+      .distinctBy { it.source to it.id }
+      .toMutableList()
+    if (seedSong != null) {
+      mixed.removeAll { it.source == seed.source && it.id == seed.id }
+      mixed.add(0, seed)
+    }
+    return mixed to false
+  }
+
+  private suspend fun resolveHeartbeatSeed(
+    seedSong: Song?,
+    loggedIn: Boolean,
+    likedPlaylistId: String?,
+  ): Song? {
+    seedSong?.takeIf { it.source == "netease" && it.id.isNotBlank() }?.let { return it }
+
+    if (loggedIn && !likedPlaylistId.isNullOrBlank()) {
+      val likedSongs = withNetworkFallback(emptyList()) {
+        loadPlaylistDetail(likedPlaylistId, limit = 30).second
+      }
+      likedSongs.firstOrNull()?.let { return it }
+    }
+
+    withNetworkFallback(emptyList()) { store.favoriteSongs.first() }
+      .firstOrNull { it.source == "netease" }
+      ?.let { return it }
+
+    return withNetworkFallback(emptyList()) { loadHomeFeed().dailyPicks }.firstOrNull()
+  }
+
+  private fun interleave(primary: List<Song>, secondary: List<Song>): List<Song> {
+    if (primary.isEmpty()) return secondary
+    if (secondary.isEmpty()) return primary
+    val merged = ArrayList<Song>(primary.size + secondary.size)
+    val larger = maxOf(primary.size, secondary.size)
+    for (index in 0 until larger) {
+      primary.getOrNull(index)?.let { merged.add(it) }
+      secondary.getOrNull(index)?.let { merged.add(it) }
+    }
+    return merged
+  }
+
+  // ---------- artists & albums ----------
+
+  suspend fun loadArtistProfile(
+    artistId: String,
+    artistName: String,
+    forceRefresh: Boolean = false,
+  ): ArtistProfile {
+    val key = if (artistId.isNotBlank()) "id:$artistId" else "name:${artistName.trim().lowercase()}"
+    if (!forceRefresh) artistProfileCache[key]?.let { return it }
+    val cookie = store.currentNetEaseAccount().cookie
+    val profile = withNetworkFallback(ArtistProfile(id = artistId, name = artistName)) {
+      api.fetchArtistDetail(artistId, artistName, cookie)
+    }
+    currentCoroutineContext().ensureActive()
+    if (profile.hotSongs.isNotEmpty() || profile.avatarUrl.isNotBlank()) {
+      artistProfileCache[key] = profile
+    }
+    return profile
+  }
+
+  suspend fun loadAlbumDetail(
+    albumId: String,
+    forceRefresh: Boolean = false,
+  ): Pair<OnlinePlaylist, List<Song>> {
+    if (!forceRefresh) albumDetailCache[albumId]?.let { return it }
+    val cookie = store.currentNetEaseAccount().cookie
+    val detail = withNetworkFallback(OnlinePlaylist(id = albumId, name = "", coverUrl = "") to emptyList<Song>()) {
+      api.fetchAlbumDetail(albumId, cookie)
+    }
+    currentCoroutineContext().ensureActive()
+    if (detail.second.isNotEmpty()) albumDetailCache[albumId] = detail
+    return detail
+  }
+
+  // ---------- custom covers ----------
+
+  val customCovers: Flow<Map<String, String>> get() = store.customCovers
+
+  suspend fun saveCustomCoverForSong(song: Song, coverUri: String, applyToAlbum: Boolean) {
+    val trimmed = coverUri.trim()
+    if (trimmed.isEmpty()) return
+    val updated = store.currentCustomCovers().toMutableMap()
+    updated[songCoverKey(song)] = trimmed
+    if (applyToAlbum && song.album.isNotBlank()) {
+      updated[albumCoverKey(song.album)] = trimmed
+    }
+    store.setCustomCovers(updated)
+  }
+
+  suspend fun importLocalCoverForSong(
+    song: Song,
+    sourceUri: Uri,
+    applyToAlbum: Boolean,
+  ): Result<String> {
+    return try {
+      val internalUri = store.copyCoverUriToInternalStorage(sourceUri)
+      saveCustomCoverForSong(song, internalUri, applyToAlbum)
+      Result.success(internalUri)
+    } catch (exception: CancellationException) {
+      throw exception
+    } catch (exception: Exception) {
+      currentCoroutineContext().ensureActive()
+      Result.failure(exception)
+    }
+  }
+
+  suspend fun resetCustomCoverForSong(song: Song, resetAlbumToo: Boolean) {
+    val keys = mutableSetOf(songCoverKey(song))
+    if (resetAlbumToo && song.album.isNotBlank()) keys.add(albumCoverKey(song.album))
+    store.removeCustomCoverKeys(keys)
+  }
+
+  suspend fun clearCustomCovers() = store.clearCustomCovers()
+
+  // ---------- custom audio sources ----------
+
+  suspend fun importCustomSourcesFromJson(rawJson: String): Result<Int> =
+    importCustomSourcesFromContent(rawJson)
+
+  suspend fun importCustomSourcesFromContent(rawContent: String, fileName: String = ""): Result<Int> {
+    return try {
+      val sources = CustomSourceParser.parseImportContent(rawContent, fileName)
+      if (sources.isEmpty()) {
+        Result.failure(IllegalArgumentException("未识别到有效的 .js 音源脚本或 JSON 配置文件"))
+      } else {
+        val count = store.importCustomSources(sources)
+        enableCustomSourcesAfterImport(count)
+        Result.success(count)
+      }
+    } catch (exception: CancellationException) {
+      throw exception
+    } catch (exception: Exception) {
+      currentCoroutineContext().ensureActive()
+      Result.failure(exception)
+    }
+  }
+
+  suspend fun importCustomSourcesFromUrl(url: String): Result<Int> {
+    if (url.isBlank()) return Result.failure(IllegalArgumentException("配置地址不能为空"))
+    return try {
+      val sources = api.fetchCustomSourcesFromUrl(url)
+      if (sources.isEmpty()) {
+        Result.failure(IllegalArgumentException("未识别到有效的 .js 音源脚本或 JSON 配置文件"))
+      } else {
+        val count = store.importCustomSources(sources)
+        enableCustomSourcesAfterImport(count)
+        Result.success(count)
+      }
+    } catch (exception: CancellationException) {
+      throw exception
+    } catch (exception: Exception) {
+      currentCoroutineContext().ensureActive()
+      Result.failure(exception)
+    }
+  }
+
+  /**
+   * Freshly imported sources are only reached by the resolver once the mode is
+   * custom-first, so promote a Meting-only setup after a successful import.
+   */
+  private suspend fun enableCustomSourcesAfterImport(importedCount: Int) {
+    if (importedCount <= 0) return
+    if (store.currentSettings().audioSourceMode != AudioSourceMode.METING_PRIMARY) return
+    store.updateSettings { it.copy(audioSourceMode = AudioSourceMode.CUSTOM_FIRST) }
+  }
+
+  suspend fun testCustomSource(source: CustomAudioSource): Pair<Boolean, String> {
+    if (source.sourceType != CustomSourceType.LX_JS_SCRIPT) return api.testCustomSource(source)
+    val sample = Song(
+      id = "1973665667",
+      title = "海屿你",
+      artist = "马也_Crabbit",
+      album = "海屿你",
+      coverUrl = "",
+      durationMs = 295940L,
+    )
+    val result = lxScriptEngine?.resolveMusicUrl(source, sample, source.quality.ifBlank { "320k" })
+      ?: return false to "脚本解析失败"
+    return result.fold(
+      onSuccess = { true to "脚本音源可用" },
+      onFailure = { false to (it.message ?: "脚本解析失败") },
+    )
+  }
+
+  private fun sanitizeCookie(rawCookie: String): String =
+    rawCookie.trim()
+      .removePrefix("Cookie:")
+      .removePrefix("cookie:")
+      .replace("\r", " ")
+      .replace("\n", " ")
+      .split(';')
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .joinToString("; ")
+
+  // ---------- local store passthrough ----------
+
+  val favoriteSongs: Flow<List<Song>> get() = store.favoriteSongs
+  val recentSongs: Flow<List<Song>> get() = store.recentSongs
+  val userPlaylists: Flow<List<UserPlaylist>> get() = store.userPlaylists
+  val searchHistory: Flow<List<String>> get() = store.searchHistory
+  val settings: Flow<AppSettings> get() = store.settings
+  val customSources: Flow<List<CustomAudioSource>> get() = store.customSources
+  val neteaseAccount: Flow<NetEaseAccount> get() = store.neteaseAccount
+
+  suspend fun toggleFavorite(song: Song): Boolean = store.toggleFavorite(song)
+
+  suspend fun recordRecent(song: Song) = store.recordRecent(song)
+
+  suspend fun createPlaylist(name: String): UserPlaylist = store.createPlaylist(name)
+
+  suspend fun deletePlaylist(playlistId: String) = store.deletePlaylist(playlistId)
+
+  suspend fun addSongToPlaylist(playlistId: String, song: Song) = store.addSongToPlaylist(playlistId, song)
+
+  suspend fun removeSongFromPlaylist(playlistId: String, songId: String) = store.removeSongFromPlaylist(playlistId, songId)
+
+  suspend fun saveOnlinePlaylist(playlist: OnlinePlaylist, songs: List<Song>) = store.saveOnlinePlaylist(playlist, songs)
+
+  suspend fun addSearchQuery(query: String) = store.addSearchQuery(query)
+
+  suspend fun clearSearchHistory() = store.clearSearchHistory()
+
+  suspend fun clearRecentSongs() = store.clearRecentSongs()
+
+  suspend fun updateSettings(transform: (AppSettings) -> AppSettings) = store.updateSettings(transform)
+
+  suspend fun addOrUpdateCustomSource(source: CustomAudioSource) = store.addOrUpdateCustomSource(source)
+
+  suspend fun deleteCustomSource(id: String) = store.deleteCustomSource(id)
+
+  suspend fun toggleCustomSourceEnabled(id: String) = store.toggleCustomSourceEnabled(id)
+
+  suspend fun currentCustomSources(): List<CustomAudioSource> = store.currentCustomSources()
+
+  suspend fun currentNetEaseAccount(): NetEaseAccount = store.currentNetEaseAccount()
+
+  fun invalidateCaches() {
+    cachedHomeFeed = null
+    cachedToplists = null
+    playlistDetailCache.clear()
+    lyricsCache.clear()
+    artistProfileCache.clear()
+    albumDetailCache.clear()
+  }
+
+  private companion object {
+    const val HOT_CHART_ID = "3778678"      // 热歌榜
+    const val RISING_CHART_ID = "19723756"  // 飙升榜
+    const val NEW_SONGS_CHART_ID = "3779629" // 新歌榜
+  }
+}
