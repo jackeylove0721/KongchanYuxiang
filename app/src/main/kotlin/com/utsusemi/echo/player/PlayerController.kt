@@ -68,6 +68,7 @@ class PlayerController(
   private var pendingPlayWhenReady: Boolean? = null
   private var trackLoadJob: Job? = null
   private var lyricsJob: Job? = null
+  private var coverJob: Job? = null
   private var heartbeatJob: Job? = null
   private val shuffleHistory = ArrayDeque<Int>()
   private var hasMediaItem = false
@@ -264,7 +265,38 @@ class PlayerController(
       }
 
       loadLyrics(song)
+      if (song.coverUrl.isBlank()) loadMissingCover(connected, song)
       recordRecent(song)
+    }
+  }
+
+  private fun loadMissingCover(connected: MediaController, song: Song) {
+    coverJob = scope.launch {
+      try {
+        val enriched = musicRepository.enrichSongCover(song)
+        currentCoroutineContext().ensureActive()
+        if (enriched.coverUrl.isBlank()) return@launch
+        val mediaId = "${song.source}:${song.id}"
+        val item = connected.currentMediaItem ?: return@launch
+        val current = state.value.currentSong ?: return@launch
+        if (item.mediaId != mediaId || current.id != song.id || current.source != song.source) return@launch
+        val artwork = enriched.effectiveCoverUrl(musicRepository.customCovers.first())
+        currentCoroutineContext().ensureActive()
+        if (connected.currentMediaItem?.mediaId != mediaId) return@launch
+        _state.update { old ->
+          old.copy(currentSong = enriched, queue = old.queue.map {
+            if (it.id == song.id && it.source == song.source && it.coverUrl.isBlank()) it.copy(coverUrl = enriched.coverUrl) else it
+          })
+        }
+        if (connected.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+          val metadata = item.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(artwork)).build()
+          connected.replaceMediaItem(connected.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
+        }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        Log.w(TAG, "Could not load artwork", error)
+      }
     }
   }
 
@@ -496,8 +528,10 @@ class PlayerController(
     pendingPlayWhenReady = null
     trackLoadJob?.cancel()
     lyricsJob?.cancel()
+    coverJob?.cancel()
     trackLoadJob = null
     lyricsJob = null
+    coverJob = null
   }
 
   private fun clearMediaItem() {

@@ -91,6 +91,8 @@ class MusicRepository(
 
   // ---------- playback ----------
 
+  suspend fun enrichSongCover(song: Song): Song = api.enrichCovers(listOf(song)).first()
+
   suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? {
     if (song.audioUrl != null && song.source == "itunes") return song.audioUrl
     val effectiveMode = mode ?: store.currentSettings().audioSourceMode

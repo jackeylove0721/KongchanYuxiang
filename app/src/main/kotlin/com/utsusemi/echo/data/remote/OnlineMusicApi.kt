@@ -205,7 +205,7 @@ class OnlineMusicApi(
       trackCount = playlist.intOrZero("trackCount"),
       description = playlist.optString("description").orEmpty(),
     )
-    return online to songs
+    return online to enrichCovers(songs)
   }
 
   private fun JsonObject.toArtistRef(): ArtistRef = ArtistRef(
@@ -279,26 +279,35 @@ class OnlineMusicApi(
     )
   }
 
-  private suspend fun enrichCovers(songs: List<Song>): List<Song> {
-    val missing = songs.filter { it.coverUrl.isBlank() }
+  internal suspend fun enrichCovers(songs: List<Song>): List<Song> {
+    val missing = songs.filter { it.source == "netease" && it.coverUrl.isBlank() && it.id.matches(Regex("[0-9]+")) }
     if (missing.isEmpty()) return songs
     val coverById = mutableMapOf<String, String>()
-    missing.map { it.id }.chunked(20).forEach { chunk ->
-      withNetworkFallback(Unit) {
-        val ids = chunk.joinToString(",")
-        val root = getJson("https://music.163.com/api/song/detail/?ids=$ids", neteaseHeaders).jsonObjectOrNull
-        val list = root?.get("songs").jsonArrayOrNull.orEmpty()
-        for (el in list) {
-          val song = el.jsonObjectOrNull ?: continue
-          val id = song.longOrZero("id")
-          val album = song["al"].jsonObjectOrNull ?: song["album"].jsonObjectOrNull
-          val pic = normalizeHttpsUrl(album?.optString("picUrl"))
-          if (id != 0L && pic.isNotBlank()) coverById[id.toString()] = pic
+    missing.map { it.id }.distinct().chunked(20).forEach { chunk ->
+      val ids = encode(chunk.joinToString(",", "[", "]"))
+      val c = encode(chunk.joinToString(",", "[", "]") { "{\"id\":$it}" })
+      for (url in listOf(
+        "https://music.163.com/api/v3/song/detail?c=$c",
+        "https://music.163.com/api/song/detail/?ids=$ids",
+      )) {
+        withNetworkFallback(Unit) {
+          val root = getJson(url, neteaseHeaders).jsonObjectOrNull
+          for (el in root?.get("songs").jsonArrayOrNull.orEmpty()) {
+            val song = el.jsonObjectOrNull ?: continue
+            val id = song.longOrZero("id").toString()
+            val album = song["al"].jsonObjectOrNull ?: song["album"].jsonObjectOrNull
+            val pic = normalizeHttpsUrl(album?.optString("picUrl"))
+            if (id in chunk && pic.startsWith("https://")) coverById[id] = pic
+          }
         }
+        if (chunk.all { it in coverById }) break
       }
     }
-    if (coverById.isEmpty()) return songs
-    return songs.map { if (it.coverUrl.isBlank() && coverById.containsKey(it.id)) it.copy(coverUrl = coverById.getValue(it.id)) else it }
+    return songs.map { song ->
+      if (song.source == "netease" && song.coverUrl.isBlank()) {
+        coverById[song.id]?.let { song.copy(coverUrl = it) } ?: song
+      } else song
+    }
   }
 
   private suspend fun searchItunes(query: String, limit: Int = 20): List<Song> {
@@ -696,7 +705,7 @@ class OnlineMusicApi(
       trackCount = album.intOrZero("size"),
       description = album.optString("description").orEmpty(),
     )
-    return online to songs
+    return online to enrichCovers(songs)
   }
 
   // ---------- custom audio sources ----------
