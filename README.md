@@ -1,5 +1,7 @@
 # 空蝉余响 · Utsusemi Echo
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 一款基于 **Kotlin + Jetpack Compose + Media3** 打造的 Android 原生音乐播放器，采用深色毛玻璃视觉风格，支持 Material You 动态取色、自定义洛雪（LX Music）`.js` 音源、网易云账号联动、ColorOS 流体云实时歌词与 GitHub Releases 应用内自动更新。
 
 ---
