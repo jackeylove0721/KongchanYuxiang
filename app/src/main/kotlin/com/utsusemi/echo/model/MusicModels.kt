@@ -19,6 +19,16 @@ data class Song(
   val source: String = "netease",
   val audioUrl: String? = null,
   val artists: List<ArtistRef> = emptyList(),
+  val albumId: String = "",
+  val mvId: String = "",
+)
+
+data class SongMvInfo(
+  val mvId: String,
+  val title: String,
+  val artist: String,
+  val coverUrl: String = "",
+  val videoUrl: String,
 )
 
 @Serializable

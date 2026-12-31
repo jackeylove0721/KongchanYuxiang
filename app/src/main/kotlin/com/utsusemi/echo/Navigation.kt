@@ -34,7 +34,9 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.utsusemi.echo.model.ArtistRef
+import com.utsusemi.echo.model.PlayMode
 import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.SongMvInfo
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.resolvedArtists
 import com.utsusemi.echo.ui.AppViewModelFactory
@@ -60,6 +62,7 @@ import com.utsusemi.echo.ui.components.favoriteKey
 import com.utsusemi.echo.ui.home.HomeScreen
 import com.utsusemi.echo.ui.library.LibraryScreen
 import com.utsusemi.echo.ui.player.FullScreenPlayerOverlay
+import com.utsusemi.echo.ui.player.MvPlayerOverlay
 import com.utsusemi.echo.ui.playlist.PlaylistDetailScreen
 import com.utsusemi.echo.ui.search.SearchScreen
 import com.utsusemi.echo.ui.settings.CustomSourceScreen
@@ -134,6 +137,8 @@ fun MainNavigation(
   var showQueueSheet by remember { mutableStateOf(false) }
   var songForPlaylist by remember { mutableStateOf<Song?>(null) }
   var artistsForPicker by remember { mutableStateOf<List<ArtistRef>>(emptyList()) }
+  var activeMv by remember { mutableStateOf<SongMvInfo?>(null) }
+  var isLoadingMv by remember { mutableStateOf(false) }
 
   fun notify(message: String) {
     scope.launch { snackbarHostState.showSnackbar(message) }
@@ -539,7 +544,10 @@ fun MainNavigation(
         onPrevious = player::skipPrevious,
         onSeek = player::seekTo,
         onCyclePlayMode = { player.cyclePlayMode() },
-        onToggleFavorite = { playbackState.currentSong?.let(::toggleFavorite) },
+        // Silent on purpose: FullScreenPlayer shows its own bottom banner confirmation.
+        onToggleFavorite = {
+          playbackState.currentSong?.let { song -> scope.launch { repository.toggleFavorite(song) } }
+        },
         onAddToPlaylist = { playbackState.currentSong?.let { songForPlaylist = it } },
         onOpenQueue = { showQueueSheet = true },
         onArtistClick = { song ->
@@ -570,7 +578,63 @@ fun MainNavigation(
             notify("已恢复默认封面")
           }
         },
+        onOpenAlbum = { song ->
+          scope.launch {
+            val albumId = repository.resolveAlbumId(song)
+            if (!albumId.isNullOrBlank()) {
+              showFullPlayer = false
+              openDetail(
+                PlaylistDetailType.ALBUM,
+                albumId,
+                song.album.ifBlank { "专辑" },
+                song.coverUrl,
+              )
+            } else {
+              notify("未找到该歌曲的专辑信息")
+            }
+          }
+        },
+        onInsertSimilarNext = { player.insertSimilarNext { _, msg -> notify(msg) } },
+        onToggleHeartbeat = {
+          if (playbackState.playMode == PlayMode.HEARTBEAT) {
+            player.cyclePlayMode()
+          } else {
+            startHeartbeat(playbackState.currentSong)
+          }
+        },
+        onOpenMv = { song ->
+          if (!isLoadingMv) {
+            isLoadingMv = true
+            scope.launch {
+              try {
+                val mv = repository.resolveSongMv(song)
+                if (mv != null) {
+                  player.pause()
+                  activeMv = mv
+                } else {
+                  notify("当前歌曲暂无可用 MV")
+                }
+              } finally {
+                isLoadingMv = false
+              }
+            }
+          }
+        },
+        onSetSleepTimerMinutes = { minutes ->
+          player.setSleepTimerMinutes(minutes)
+          notify("已设置 ${minutes} 分钟后定时关闭")
+        },
+        onSetSleepTimerStopAfterTrack = {
+          player.setSleepTimerStopAfterTrack()
+          notify("将在播完当前歌曲后停止播放")
+        },
+        onCancelSleepTimer = {
+          player.cancelSleepTimer()
+          notify("已取消定时关闭")
+        },
       )
+
+      MvPlayerOverlay(mv = activeMv, onDismiss = { activeMv = null })
 
       AddToPlaylistSheet(
         song = songForPlaylist,

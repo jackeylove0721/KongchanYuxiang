@@ -18,6 +18,7 @@ import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.NetEaseQrStatus
 import com.utsusemi.echo.model.OnlinePlaylist
 import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.SongMvInfo
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.albumCoverKey
 import com.utsusemi.echo.model.resolvedArtists
@@ -136,6 +137,25 @@ class MusicRepository(
   // ---------- playback ----------
 
   suspend fun enrichSongCover(song: Song): Song = api.enrichCovers(listOf(song)).first()
+
+  private fun Song.canFetchMetadata(): Boolean =
+    source == "netease" && id.isNotEmpty() && id.all { it in '0'..'9' }
+
+  suspend fun resolveAlbumId(song: Song): String? {
+    if (song.albumId.isNotBlank() && song.albumId != "0") return song.albumId
+    if (!song.canFetchMetadata()) return null
+    val cookie = store.currentNetEaseAccount().cookie
+    return api.fetchSongMetadata(song.id, cookie).first.takeIf { it.isNotBlank() }
+  }
+
+  suspend fun resolveSongMv(song: Song): SongMvInfo? {
+    val knownId = song.mvId.takeIf { it.isNotBlank() && it != "0" }
+    if (knownId == null && !song.canFetchMetadata()) return null
+    val cookie = store.currentNetEaseAccount().cookie
+    val mvId = knownId ?: api.fetchSongMetadata(song.id, cookie).second.takeIf { it.isNotBlank() }
+      ?: return null
+    return api.fetchMvInfo(mvId, song.title, song.artist, song.coverUrl, cookie)
+  }
 
   suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? {
     if (song.audioUrl != null && song.source == "itunes") return song.audioUrl

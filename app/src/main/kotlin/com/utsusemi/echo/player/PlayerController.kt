@@ -3,6 +3,7 @@ package com.utsusemi.echo.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -49,7 +50,36 @@ data class PlaybackState(
   val isLyricsLoading: Boolean = false,
   val errorMessage: String? = null,
   val isHeartbeatLoading: Boolean = false,
+  val sleepTimerRemainingMs: Long? = null,
+  val sleepTimerStopAfterTrack: Boolean = false,
 )
+
+private val Song.queueKey get() = source to id
+
+internal fun computeInsertNextQueue(
+  queue: List<Song>,
+  currentIndex: Int,
+  incoming: List<Song>,
+): Pair<List<Song>, Int> {
+  if (incoming.isEmpty()) return queue to currentIndex
+  if (queue.isEmpty()) return incoming.toList() to 0
+  val current = queue.getOrNull(currentIndex) ?: return queue to currentIndex
+  val next = incoming.filterNot { it.queueKey == current.queueKey }.distinctBy { it.queueKey }
+  if (next.isEmpty()) return queue to currentIndex
+
+  val moved = next.mapTo(mutableSetOf()) { it.queueKey }
+  val updated = mutableListOf<Song>()
+  var adjustedIndex = currentIndex
+  queue.forEachIndexed { index, song ->
+    if (song.queueKey in moved) {
+      if (index < currentIndex) adjustedIndex--
+    } else {
+      updated.add(song)
+      if (index == currentIndex) updated.addAll(next)
+    }
+  }
+  return updated to adjustedIndex
+}
 
 /** App-wide playback state and commands. Construct and call on the main thread. */
 class PlayerController(
@@ -70,6 +100,7 @@ class PlayerController(
   private var lyricsJob: Job? = null
   private var coverJob: Job? = null
   private var heartbeatJob: Job? = null
+  private var sleepTimerJob: Job? = null
   private val shuffleHistory = ArrayDeque<Int>()
   private var hasMediaItem = false
   private var released = false
@@ -186,6 +217,56 @@ class PlayerController(
     selectTrack(songs.toList(), startIndex)
   }
 
+  fun insertNextInQueue(songs: List<Song>) {
+    if (released || songs.isEmpty()) return
+    val current = state.value
+    if (current.queue.isEmpty()) {
+      playQueue(songs, 0)
+      return
+    }
+    val (queue, index) = computeInsertNextQueue(current.queue, current.currentIndex, songs)
+    if (queue === current.queue) return
+    if (shuffleHistory.isNotEmpty()) {
+      val positions = queue.indices.associateBy { queue[it].queueKey }
+      for (i in shuffleHistory.indices) {
+        shuffleHistory[i] = positions.getValue(current.queue[shuffleHistory[i]].queueKey)
+      }
+    }
+    _state.update { it.copy(queue = queue, currentIndex = index) }
+  }
+
+  fun insertSimilarNext(onResult: ((Boolean, String) -> Unit)? = null) {
+    if (released) return
+    val seed = state.value.currentSong
+    if (seed == null) {
+      onResult?.invoke(false, "当前没有正在播放的歌曲")
+      return
+    }
+    scope.launch {
+      val (songs, _) = loadHeartbeatSongs(seed)
+      val current = state.value
+      // A cleared queue must not restart playback when recommendations arrive.
+      val playing = current.currentSong
+      if (playing == null) {
+        onResult?.invoke(false, "当前没有正在播放的歌曲")
+        return@launch
+      }
+      val upcoming = current.queue.asSequence().drop(current.currentIndex + 1).take(3)
+        .map { it.queueKey }.toSet()
+      val (fresh, queued) = songs
+        .filterNot { it.queueKey == seed.queueKey || it.queueKey == playing.queueKey }
+        .distinctBy { it.queueKey }
+        .partition { it.queueKey !in upcoming }
+      val picked = (fresh + queued).take(3)
+      if (picked.isEmpty()) {
+        onResult?.invoke(false, "暂未找到可插播的相似歌曲")
+        return@launch
+      }
+      insertNextInQueue(picked)
+      onResult?.invoke(true, "已将 ${picked.size} 首相似歌曲插播到下一首")
+    }
+  }
+
   fun playQueueIndex(index: Int) {
     val current = state.value
     if (released || index !in current.queue.indices) return
@@ -214,6 +295,8 @@ class PlayerController(
       durationMs = song.durationMs.coerceAtLeast(0L),
       playMode = state.value.playMode,
       isHeartbeatLoading = state.value.isHeartbeatLoading,
+      sleepTimerRemainingMs = state.value.sleepTimerRemainingMs,
+      sleepTimerStopAfterTrack = state.value.sleepTimerStopAfterTrack,
     )
 
     if (!startPlayback) {
@@ -349,6 +432,11 @@ class PlayerController(
 
   private fun handleTrackEnded(player: Player) {
     val current = state.value
+    if (current.sleepTimerStopAfterTrack) {
+      _state.update { it.copy(sleepTimerStopAfterTrack = false) }
+      player.pause()
+      return
+    }
     if (current.playMode == PlayMode.REPEAT_ONE) {
       player.seekTo(0L)
       player.play()
@@ -370,6 +458,48 @@ class PlayerController(
     val current = currentSong ?: return false
     val song = queue[index]
     return song.id == current.id && song.source == current.source
+  }
+
+  fun pause() {
+    if (released) return
+    if (pendingPlayWhenReady != null) pendingPlayWhenReady = false
+    controller?.pause()
+  }
+
+  fun setSleepTimerMinutes(minutes: Int) {
+    if (released) return
+    if (minutes <= 0) {
+      cancelSleepTimer()
+      return
+    }
+    sleepTimerJob?.cancel()
+    val duration = minutes * 60_000L
+    val deadline = SystemClock.elapsedRealtime() + duration
+    _state.update { it.copy(sleepTimerRemainingMs = duration, sleepTimerStopAfterTrack = false) }
+    sleepTimerJob = scope.launch {
+      var remaining = duration
+      while (remaining > 0L) {
+        delay(minOf(1_000L, remaining))
+        remaining = deadline - SystemClock.elapsedRealtime()
+        if (remaining > 0L) _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+      }
+      sleepTimerJob = null
+      pause()
+      _state.update { it.copy(sleepTimerRemainingMs = null) }
+    }
+  }
+
+  fun setSleepTimerStopAfterTrack() {
+    if (released) return
+    sleepTimerJob?.cancel()
+    sleepTimerJob = null
+    _state.update { it.copy(sleepTimerRemainingMs = null, sleepTimerStopAfterTrack = true) }
+  }
+
+  fun cancelSleepTimer() {
+    sleepTimerJob?.cancel()
+    sleepTimerJob = null
+    _state.update { it.copy(sleepTimerRemainingMs = null, sleepTimerStopAfterTrack = false) }
   }
 
   fun togglePlayPause() {
@@ -578,6 +708,7 @@ class PlayerController(
         _state.value = PlaybackState(
           playMode = current.playMode,
           isHeartbeatLoading = false,
+          sleepTimerRemainingMs = current.sleepTimerRemainingMs,
         )
       }
       index == current.currentIndex -> {
@@ -625,6 +756,8 @@ class PlayerController(
     pendingTrack = null
     pendingPlayWhenReady = null
     shuffleHistory.clear()
+    sleepTimerJob?.cancel()
+    sleepTimerJob = null
     scope.cancel()
     controller?.removeListener(playerListener)
     controller = null

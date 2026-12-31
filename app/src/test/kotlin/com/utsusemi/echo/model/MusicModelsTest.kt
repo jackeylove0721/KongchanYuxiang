@@ -25,6 +25,8 @@ class MusicModelsTest {
       durationMs = 215_000L,
       source = "netease",
       audioUrl = "https://example.com/preview.m4a",
+      albumId = "123",
+      mvId = "456",
     )
 
     assertEquals(song, json.decodeFromString<Song>(json.encodeToString(song)))
@@ -38,6 +40,8 @@ class MusicModelsTest {
 
     assertEquals("netease", song.source)
     assertNull(song.audioUrl)
+    assertEquals("", song.albumId)
+    assertEquals("", song.mvId)
   }
 
   @Test

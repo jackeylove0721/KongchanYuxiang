@@ -12,6 +12,7 @@ import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.NetEaseQrStatus
 import com.utsusemi.echo.model.OnlinePlaylist
 import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.SongMvInfo
 import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,18 @@ private fun JsonObject.toArtistRef(): ArtistRef = ArtistRef(
   name = stringOrEmpty("name"),
 )
 
+private fun JsonObject?.albumId(): String =
+  this?.longOrZero("id")?.takeIf { it > 0L }?.toString().orEmpty()
+
+private fun JsonObject.mvId(): String =
+  longOrZero("mv").ifZero { longOrZero("mvid") }.takeIf { it > 0L }?.toString().orEmpty()
+
+private fun JsonObject.httpUrl(key: String): String? =
+  stringOrEmpty(key).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+
+internal fun parseMvUrlJson(root: JsonObject?): String? =
+  root?.get("data").jsonObjectOrNull?.httpUrl("url")
+
 private fun JsonObject.toSong(): Song? {
   val id = longOrZero("id")
   if (id == 0L) return null
@@ -102,6 +115,8 @@ private fun JsonObject.toSong(): Song? {
     durationMs = duration,
     source = "netease",
     artists = artists,
+    albumId = albumObj.albumId(),
+    mvId = mvId(),
   )
 }
 
@@ -339,6 +354,60 @@ class OnlineMusicApi(
       durationMs = longOrZero("duration"),
       source = "netease",
       artists = artists,
+      albumId = albumObj.albumId(),
+      mvId = mvId(),
+    )
+  }
+
+  private fun songDetailUrls(songIds: List<String>): List<String> {
+    val ids = encode(songIds.joinToString(",", "[", "]"))
+    val c = encode(songIds.joinToString(",", "[", "]") { "{\"id\":$it}" })
+    return listOf(
+      "https://music.163.com/api/v3/song/detail?c=$c",
+      "https://music.163.com/api/song/detail/?ids=$ids",
+    )
+  }
+
+  suspend fun fetchSongMetadata(songId: String, neteaseCookie: String? = null): Pair<String, String> {
+    if (songId.isEmpty() || songId.any { it !in '0'..'9' }) return "" to ""
+    for (url in songDetailUrls(listOf(songId))) {
+      val song = withNetworkFallback(null) {
+        val root = getJson(url, neteaseHeadersWith(neteaseCookie)).jsonObjectOrNull
+        root?.get("songs").jsonArrayOrNull?.firstOrNull().jsonObjectOrNull
+      } ?: continue
+      val album = song["al"].jsonObjectOrNull ?: song["album"].jsonObjectOrNull
+      val albumId = album.albumId()
+      val mvId = song.mvId()
+      if (albumId.isNotEmpty() || mvId.isNotEmpty()) return albumId to mvId
+    }
+    return "" to ""
+  }
+
+  suspend fun fetchMvInfo(
+    mvId: String,
+    fallbackTitle: String,
+    fallbackArtist: String,
+    fallbackCoverUrl: String = "",
+    neteaseCookie: String? = null,
+  ): SongMvInfo? {
+    if (mvId.isBlank() || mvId == "0") return null
+    val id = encode(mvId)
+    suspend fun fetch(path: String) = withNetworkFallback(null) {
+      getJson("https://music.163.com/api/$path", neteaseHeadersWith(neteaseCookie)).jsonObjectOrNull
+    }
+    val url = listOf(720, 480).firstNotNullOfOrNull { resolution ->
+      parseMvUrlJson(fetch("song/enhance/play/mv/url?id=$id&r=$resolution"))
+    } ?: run {
+      val detail = fetch("mv/detail?id=$id&type=mp4")
+      val brs = detail?.get("data").jsonObjectOrNull?.get("brs").jsonObjectOrNull ?: return null
+      listOf("720", "480", "240").firstNotNullOfOrNull { brs.httpUrl(it) }
+    } ?: return null
+    return SongMvInfo(
+      mvId = mvId,
+      title = fallbackTitle,
+      artist = fallbackArtist,
+      coverUrl = fallbackCoverUrl,
+      videoUrl = url,
     )
   }
 
@@ -347,12 +416,7 @@ class OnlineMusicApi(
     if (missing.isEmpty()) return songs
     val coverById = mutableMapOf<String, String>()
     missing.map { it.id }.distinct().chunked(20).forEach { chunk ->
-      val ids = encode(chunk.joinToString(",", "[", "]"))
-      val c = encode(chunk.joinToString(",", "[", "]") { "{\"id\":$it}" })
-      for (url in listOf(
-        "https://music.163.com/api/v3/song/detail?c=$c",
-        "https://music.163.com/api/song/detail/?ids=$ids",
-      )) {
+      for (url in songDetailUrls(chunk)) {
         withNetworkFallback(Unit) {
           val root = getJson(url, neteaseHeaders).jsonObjectOrNull
           for (el in root?.get("songs").jsonArrayOrNull.orEmpty()) {
