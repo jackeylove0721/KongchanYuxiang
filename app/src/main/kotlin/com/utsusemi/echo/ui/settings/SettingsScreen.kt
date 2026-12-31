@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.NetEaseAccount
+import com.utsusemi.echo.player.FluidCloudLyricHelper
 import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.UpdateUiState
 import com.utsusemi.echo.ui.components.AccentPillButton
@@ -96,6 +97,16 @@ fun SettingsScreen(
 ) {
   val palette = EchoTheme.palette
   var showUpdateConfigDialog by remember { mutableStateOf(false) }
+  val detectedPlatformName =
+    remember {
+      FluidCloudLyricHelper.platformDisplayName(
+        FluidCloudLyricHelper.detectIslandPlatform(
+          android.os.Build.MANUFACTURER.orEmpty(),
+          android.os.Build.BRAND.orEmpty(),
+          android.os.Build.DISPLAY.orEmpty(),
+        )
+      )
+    }
   val isChecking = updateState is UpdateUiState.Checking
   val updateStatusText =
     when (updateState) {
@@ -150,7 +161,7 @@ fun SettingsScreen(
 
     Spacer(modifier = Modifier.height(14.dp))
 
-    SettingsGroup(title = "流体云实时歌词") {
+    SettingsGroup(title = "系统实况与状态栏歌词") {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -166,12 +177,13 @@ fun SettingsScreen(
           Spacer(modifier = Modifier.width(10.dp))
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "流体云实时歌词",
+              text = "流体云 / 超级岛 / 状态栏实时歌词",
               color = palette.textPrimary,
               style = MaterialTheme.typography.titleSmall,
             )
             Text(
-              text = "将实时歌词同步到系统流体云媒体卡片与 ColorOS 歌词协议（不弹出独立桌面框）",
+              text =
+                "已自动适配：$detectedPlatformName · 兼容 ColorOS 流体云、小米澎湃超级岛、Flyme 及通用安卓媒体实况（不弹出桌面悬浮框）",
               color = palette.textTertiary,
               style = MaterialTheme.typography.bodySmall,
             )

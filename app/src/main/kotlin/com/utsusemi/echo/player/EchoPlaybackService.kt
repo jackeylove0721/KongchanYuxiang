@@ -33,6 +33,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+private const val EXTRA_MIUI_FOCUS_PARAM_MEDIA = "miui.focus.param.media"
+private const val FLAG_ALWAYS_SHOW_TICKER = 0x01000000
+
 @OptIn(UnstableApi::class)
 class EchoPlaybackService : MediaSessionService() {
   private lateinit var exoPlayer: ExoPlayer
@@ -104,7 +107,9 @@ class EchoPlaybackService : MediaSessionService() {
         )
         val song = snapshot.song
         if (song == null) {
+          notificationProvider.lyricSyncEnabled = false
           notificationProvider.currentTickerText = null
+          notificationProvider.currentHyperOsFocusJson = null
           forwardingPlayer.updateLiveMetadata(null)
         } else {
           val metadata = FluidCloudLyricHelper.buildFluidCloudMetadata(
@@ -115,11 +120,18 @@ class EchoPlaybackService : MediaSessionService() {
             enabled = snapshot.enabled,
             showBilingual = snapshot.showBilingual,
           )
+          notificationProvider.lyricSyncEnabled = snapshot.enabled
           notificationProvider.currentTickerText = if (snapshot.enabled) {
-            snapshot.activeLyric?.text?.takeIf { it.isNotBlank() }
+            snapshot.activeLyric?.text?.trim()?.takeIf { it.isNotBlank() }
           } else {
             null
           }
+          notificationProvider.currentHyperOsFocusJson = FluidCloudLyricHelper.buildHyperOsFocusMediaJson(
+            song = song,
+            activeLyric = snapshot.activeLyric,
+            enabled = snapshot.enabled,
+            showBilingual = snapshot.showBilingual,
+          )
           forwardingPlayer.updateLiveMetadata(metadata)
         }
       }
@@ -269,7 +281,13 @@ private class FluidCloudNotificationProvider(context: Context) : MediaNotificati
   private val delegate = DefaultMediaNotificationProvider(context)
 
   @Volatile
+  var lyricSyncEnabled: Boolean = false
+
+  @Volatile
   var currentTickerText: String? = null
+
+  @Volatile
+  var currentHyperOsFocusJson: String? = null
 
   override fun createNotification(
     mediaSession: MediaSession,
@@ -278,17 +296,31 @@ private class FluidCloudNotificationProvider(context: Context) : MediaNotificati
     onNotificationChangedCallback: MediaNotification.Provider.Callback,
   ): MediaNotification {
     val result = delegate.createNotification(mediaSession, customLayout, actionFactory) { updated ->
-      applyTickerText(updated)
+      applyPlatformExtras(updated)
       onNotificationChangedCallback.onNotificationChanged(updated)
     }
-    applyTickerText(result)
+    applyPlatformExtras(result)
     return result
   }
 
   override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
     delegate.handleCustomCommand(session, action, extras)
 
-  private fun applyTickerText(result: MediaNotification) {
-    currentTickerText?.takeIf { it.isNotBlank() }?.let { result.notification.tickerText = it }
+  private fun applyPlatformExtras(result: MediaNotification) {
+    val notification = result.notification
+    val extras = notification.extras ?: Bundle().also { notification.extras = it }
+    val focusJson = currentHyperOsFocusJson
+    if (!focusJson.isNullOrBlank()) {
+      extras.putString(EXTRA_MIUI_FOCUS_PARAM_MEDIA, focusJson)
+    }
+    val tickerText = currentTickerText
+    if (lyricSyncEnabled && !tickerText.isNullOrBlank()) {
+      notification.tickerText = tickerText
+      notification.flags = notification.flags or FLAG_ALWAYS_SHOW_TICKER
+      extras.putBoolean("ticker_icon_switch", false)
+    } else {
+      notification.flags = notification.flags and FLAG_ALWAYS_SHOW_TICKER.inv()
+      extras.remove("ticker_icon_switch")
+    }
   }
 }

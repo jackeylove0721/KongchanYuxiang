@@ -1,5 +1,14 @@
 # 更新日志 (Changelog)
 
+## v1.0.8 正式版 (`v1.0.8`, 2026-12-31)
+
+### 新功能与跨系统适配
+- **小米澎湃 OS（HyperOS 超级岛 / 焦点通知）原生适配**：在媒体通知 `extras` 中注入小米官方 `miui.focus.param.media` 协议（含 `param_island.shareData` 岛上拖拽分享、`aodTitle` 息屏歌词与 `ticker` 实时文案）。
+- **全安卓系统实况与状态栏歌词兼容**：
+  - 同步输出标准 Android `MediaSession` 实时元数据与 `LYRIC` 附加字段，全面兼容 OPPO / 一加 ColorOS（流体云）、小米澎湃 OS（超级岛）、vivo OriginOS（原子岛）、荣耀 / 华为（灵动胶囊 / 实况窗）、原生 Android 锁屏及蓝牙车机。
+  - 开启开关时同步写入 `notification.tickerText` 与状态栏歌词兼容标志位（`FLAG_ALWAYS_SHOW_TICKER`），即插即用兼容魅族 Flyme 状态栏歌词及 `HyperLyric` / `StatusBarLyric` / `SuperLyric` 生态（不弹独立桌面悬浮框）。
+- **设置页自动识别当前手机系统**：设置页升级为「系统实况与状态栏歌词」，自动检测并显示当前设备已适配的系统平台。
+
 ## v1.0.7 正式版 (`v1.0.7`, 2026-12-31)
 
 综合 `v1.0.5-beta` ~ `v1.0.7-beta` 全部实机打磨成果发布首个大型正式升级版：

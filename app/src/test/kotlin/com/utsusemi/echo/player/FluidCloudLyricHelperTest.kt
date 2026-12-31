@@ -27,6 +27,92 @@ class FluidCloudLyricHelperTest {
   private fun JsonObject.stringField(name: String): String = getValue(name).jsonPrimitive.content
 
   @Test
+  fun detectIslandPlatformRecognizesManufacturersAndBrands() {
+    val cases = mapOf(
+      IslandPlatform.HYPEROS to listOf("Xiaomi", "Redmi", "POCO"),
+      IslandPlatform.COLOROS to listOf("OPPO", "OnePlus", "Realme"),
+      IslandPlatform.ORIGINOS to listOf("vivo", "iQOO"),
+      IslandPlatform.FLYME to listOf("Meizu"),
+      IslandPlatform.MAGIC_HARMONY to listOf("Honor", "Huawei"),
+      IslandPlatform.UNIVERSAL to listOf("Google", "Samsung", "Sony", "Nothing", ""),
+    )
+    for ((expected, brands) in cases) {
+      for (brand in brands) {
+        assertEquals(brand, expected, FluidCloudLyricHelper.detectIslandPlatform(brand, ""))
+        assertEquals(brand, expected, FluidCloudLyricHelper.detectIslandPlatform("", brand))
+      }
+    }
+  }
+
+  @Test
+  fun detectIslandPlatformRecognizesRomInDisplay() {
+    val cases = mapOf(
+      "HyperOS" to IslandPlatform.HYPEROS,
+      "MIUI" to IslandPlatform.HYPEROS,
+      "ColorOS" to IslandPlatform.COLOROS,
+      "OriginOS" to IslandPlatform.ORIGINOS,
+      "Flyme" to IslandPlatform.FLYME,
+      "MagicOS" to IslandPlatform.MAGIC_HARMONY,
+      "HarmonyOS" to IslandPlatform.MAGIC_HARMONY,
+    )
+    for ((rom, expected) in cases) {
+      assertEquals(rom, expected, FluidCloudLyricHelper.detectIslandPlatform("", "", "Build $rom 1.0"))
+    }
+  }
+
+  @Test
+  fun platformDisplayNameIsNonBlankForEveryPlatform() {
+    for (platform in IslandPlatform.entries) {
+      assertTrue(platform.name, FluidCloudLyricHelper.platformDisplayName(platform).isNotBlank())
+    }
+  }
+
+  @Test
+  fun buildHyperOsFocusMediaJsonSharesSongAndShowsTrimmedLyric() {
+    val lyric = LyricLine(timeMs = 0L, text = "  Hello  ", translation = "你好")
+    val params = parseJson(
+      FluidCloudLyricHelper.buildHyperOsFocusMediaJson(song, lyric, enabled = true, showBilingual = true),
+    ).getValue("param_v2").jsonObject
+    val share = params.getValue("param_island").jsonObject.getValue("shareData").jsonObject
+
+    assertEquals("Song Title", share.stringField("title"))
+    assertEquals("Artist Name", share.stringField("content"))
+    assertEquals("https://music.163.com/song?id=song-1", share.stringField("shareContent"))
+    assertEquals("Hello", params.stringField("aodTitle"))
+    assertEquals("Hello", params.stringField("ticker"))
+  }
+
+  @Test
+  fun buildHyperOsFocusMediaJsonUsesSongDetailsWithoutActiveLyric() {
+    val localSong = song.copy(source = "local")
+    val params = parseJson(
+      FluidCloudLyricHelper.buildHyperOsFocusMediaJson(localSong, null, enabled = true, showBilingual = false),
+    ).getValue("param_v2").jsonObject
+    val share = params.getValue("param_island").jsonObject.getValue("shareData").jsonObject
+
+    assertEquals("Song Title", share.stringField("title"))
+    assertEquals("Artist Name", share.stringField("content"))
+    assertEquals("Song Title - Artist Name", share.stringField("shareContent"))
+    assertEquals("Song Title", params.stringField("aodTitle"))
+    assertEquals("Song Title - Artist Name", params.stringField("ticker"))
+  }
+
+  @Test
+  fun buildHyperOsFocusMediaJsonHandlesDisabledLyricsAndMissingArtistOrId() {
+    val track = song.copy(id = " ", artist = "")
+    val lyric = LyricLine(timeMs = 0L, text = "Hidden")
+    val params = parseJson(
+      FluidCloudLyricHelper.buildHyperOsFocusMediaJson(track, lyric, enabled = false, showBilingual = true),
+    ).getValue("param_v2").jsonObject
+    val share = params.getValue("param_island").jsonObject.getValue("shareData").jsonObject
+
+    assertEquals("空蝉余响", share.stringField("content"))
+    assertEquals("Song Title", share.stringField("shareContent"))
+    assertEquals("Song Title", params.stringField("aodTitle"))
+    assertEquals("Song Title", params.stringField("ticker"))
+  }
+
+  @Test
   fun formatLrcTimestampFormatsZeroAndMilliseconds() {
     assertEquals("[00:00.000]", FluidCloudLyricHelper.formatLrcTimestamp(0L))
     assertEquals("[01:05.432]", FluidCloudLyricHelper.formatLrcTimestamp(65_432L))

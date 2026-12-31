@@ -364,7 +364,7 @@ fun MainNavigation(
                         },
                         onToggleLyricIsland = { enabled ->
                           settingsViewModel.setLyricIslandEnabled(enabled)
-                          notify(if (enabled) "已开启流体云实时歌词" else "已关闭流体云实时歌词")
+                          notify(if (enabled) "已开启系统实况实时歌词" else "已关闭系统实况实时歌词")
                         },
                         customCoverCount = customCovers.size,
                         onClearCustomCovers = {
