@@ -30,12 +30,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -45,7 +43,6 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,9 +99,6 @@ fun FullScreenPlayerOverlay(
   onToggleFavorite: () -> Unit,
   onAddToPlaylist: () -> Unit,
   onOpenQueue: () -> Unit,
-  onStartHeartbeat: () -> Unit = {},
-  onToggleLyricIsland: () -> Unit = {},
-  lyricIslandEnabled: Boolean = settings.lyricIslandEnabled,
   onArtistClick: (Song) -> Unit = {},
   onImportLocalCover: (Uri, Boolean) -> Unit = { _, _ -> },
   onApplyCoverUrl: (String, Boolean) -> Unit = { _, _ -> },
@@ -131,9 +125,6 @@ fun FullScreenPlayerOverlay(
       onToggleFavorite = onToggleFavorite,
       onAddToPlaylist = onAddToPlaylist,
       onOpenQueue = onOpenQueue,
-      onStartHeartbeat = onStartHeartbeat,
-      onToggleLyricIsland = onToggleLyricIsland,
-      lyricIslandEnabled = lyricIslandEnabled,
       onArtistClick = onArtistClick,
       onImportLocalCover = onImportLocalCover,
       onApplyCoverUrl = onApplyCoverUrl,
@@ -158,9 +149,6 @@ fun FullScreenPlayer(
   onAddToPlaylist: () -> Unit,
   onOpenQueue: () -> Unit,
   modifier: Modifier = Modifier,
-  onStartHeartbeat: () -> Unit = {},
-  onToggleLyricIsland: () -> Unit = {},
-  lyricIslandEnabled: Boolean = settings.lyricIslandEnabled,
   onArtistClick: (Song) -> Unit = {},
   onImportLocalCover: (Uri, Boolean) -> Unit = { _, _ -> },
   onApplyCoverUrl: (String, Boolean) -> Unit = { _, _ -> },
@@ -169,6 +157,9 @@ fun FullScreenPlayer(
   val song = playbackState.currentSong
   var lyricsMode by remember { mutableStateOf(false) }
   val isHeartbeat = playbackState.playMode == PlayMode.HEARTBEAT
+
+  // Inner-most enabled BackHandler wins: leave full-screen lyrics before dismissing the player.
+  BackHandler(enabled = lyricsMode) { lyricsMode = false }
 
   AmbientBackground(modifier = modifier) {
     if (song == null) {
@@ -192,7 +183,7 @@ fun FullScreenPlayer(
     Column(
       modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)
     ) {
-      // Top bar: collapse chevron + mode / heartbeat / lyric island toggles.
+      // Ultra-clean top bar: collapse chevron, centered title, and a symmetric spacer on the right.
       Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -200,40 +191,43 @@ fun FullScreenPlayer(
       ) {
         CircleGlassButton(
           icon = Icons.Filled.KeyboardArrowDown,
-          contentDescription = "收起播放器",
-          onClick = onDismiss,
+          contentDescription = if (lyricsMode) "返回封面" else "收起播放器",
+          onClick = { if (lyricsMode) lyricsMode = false else onDismiss() },
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          Text(
-            text = if (lyricsMode) "歌词" else "正在播放",
-            color = EchoTheme.palette.textSecondary,
-            style = MaterialTheme.typography.labelLarge,
-          )
+          if (lyricsMode) {
+            val pillShape = RoundedCornerShape(percent = 50)
+            Row(
+              modifier =
+                Modifier
+                  .clip(pillShape)
+                  .background(EchoTheme.palette.glassCardFill)
+                  .border(1.dp, EchoTheme.palette.glassBorder, pillShape)
+                  .clickable { lyricsMode = false }
+                  .padding(horizontal = 12.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "歌词 · 返回封面",
+                color = EchoTheme.palette.textSecondary,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+              )
+            }
+          } else {
+            Text(
+              text = "正在播放",
+              color = EchoTheme.palette.textSecondary,
+              style = MaterialTheme.typography.labelLarge,
+            )
+          }
           if (isHeartbeat) {
             Spacer(modifier = Modifier.height(4.dp))
             HeartbeatBadge()
           }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          CircleGlassButton(
-            icon = Icons.Filled.AutoAwesome,
-            contentDescription = "启动心动模式",
-            onClick = onStartHeartbeat,
-            tint = EchoTheme.palette.favoritePink,
-          )
-          CircleGlassButton(
-            icon = Icons.Filled.Subtitles,
-            contentDescription = if (lyricIslandEnabled) "关闭流体云实时歌词" else "开启流体云实时歌词",
-            onClick = onToggleLyricIsland,
-            tint = if (lyricIslandEnabled) EchoTheme.palette.accent else EchoTheme.palette.textPrimary,
-          )
-          CircleGlassButton(
-            icon = Icons.Filled.Lyrics,
-            contentDescription = if (lyricsMode) "切换到封面" else "切换到歌词",
-            onClick = { lyricsMode = !lyricsMode },
-            tint = if (lyricsMode) EchoTheme.palette.accent else EchoTheme.palette.textPrimary,
-          )
-        }
+        // Matches CircleGlassButton's default width so the centered title stays symmetric.
+        Spacer(modifier = Modifier.size(40.dp))
       }
 
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -554,16 +548,10 @@ private fun PlayerControls(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      PlayerIconButton(
-        icon = playModeIcon(playbackState.playMode),
-        contentDescription = playModeLabel(playbackState.playMode),
+      PlayModeSwitchButton(
+        playMode = playbackState.playMode,
+        isHeartbeatLoading = playbackState.isHeartbeatLoading,
         onClick = onCyclePlayMode,
-        tint =
-          when (playbackState.playMode) {
-            PlayMode.ORDER -> EchoTheme.palette.textSecondary
-            PlayMode.HEARTBEAT -> EchoTheme.palette.favoritePink
-            else -> EchoTheme.palette.accent
-          },
       )
       PlayerIconButton(
         icon = Icons.Filled.SkipPrevious,
@@ -605,6 +593,42 @@ private fun PlayerControls(
         icon = Icons.AutoMirrored.Filled.QueueMusic,
         contentDescription = "播放队列",
         onClick = onOpenQueue,
+      )
+    }
+  }
+}
+
+/**
+ * Bottom-left four-mode switcher (ORDER / REPEAT_ONE / SHUFFLE / HEARTBEAT). While Heartbeat
+ * recommendations are loading it shows a compact pink spinner in the same 48.dp slot.
+ */
+@Composable
+private fun PlayModeSwitchButton(
+  playMode: PlayMode,
+  isHeartbeatLoading: Boolean,
+  onClick: () -> Unit,
+) {
+  Box(
+    modifier = Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    if (isHeartbeatLoading) {
+      CircularProgressIndicator(
+        color = EchoTheme.palette.favoritePink,
+        strokeWidth = 2.dp,
+        modifier = Modifier.size(20.dp),
+      )
+    } else {
+      Icon(
+        imageVector = playModeIcon(playMode),
+        contentDescription = playModeLabel(playMode),
+        tint =
+          when (playMode) {
+            PlayMode.ORDER -> EchoTheme.palette.textSecondary
+            PlayMode.HEARTBEAT -> EchoTheme.palette.favoritePink
+            else -> EchoTheme.palette.accent
+          },
+        modifier = Modifier.size(24.dp),
       )
     }
   }

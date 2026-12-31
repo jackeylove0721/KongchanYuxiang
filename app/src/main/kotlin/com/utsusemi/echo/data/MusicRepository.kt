@@ -3,6 +3,7 @@ package com.utsusemi.echo.data
 import android.net.Uri
 import com.utsusemi.echo.data.local.UserMusicStore
 import com.utsusemi.echo.data.lx.LxScriptEngine
+import com.utsusemi.echo.data.remote.HeartbeatApiResult
 import com.utsusemi.echo.data.remote.OnlineMusicApi
 import com.utsusemi.echo.data.remote.OnlineMusicException
 import com.utsusemi.echo.data.remote.withNetworkFallback
@@ -19,6 +20,7 @@ import com.utsusemi.echo.model.OnlinePlaylist
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.albumCoverKey
+import com.utsusemi.echo.model.resolvedArtists
 import com.utsusemi.echo.model.songCoverKey
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -26,6 +28,48 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+
+internal fun blendHeartbeatQueue(
+  seed: Song?,
+  keepSeedFirst: Boolean,
+  similarSongs: List<Song>,
+  familiarSongs: List<Song>,
+): List<Song> {
+  val first = seed?.takeIf { keepSeedFirst }
+  val firstKey = first?.let { it.source to it.id }
+  fun pool(songs: List<Song>) = songs
+    .filterNot { (it.source to it.id) == firstKey }
+    .distinctBy { it.source to it.id }
+
+  val familiar = pool(familiarSongs)
+  val similar = pool(similarSongs)
+  if (similar.isEmpty()) return listOfNotNull(first) + familiar
+  if (familiar.isEmpty()) return listOfNotNull(first) + similar
+
+  val familiarKeys = familiar.mapTo(mutableSetOf()) { it.source to it.id }
+  val (freshSimilar, overlappingSimilar) = similar.partition { (it.source to it.id) !in familiarKeys }
+  val prioritizedSimilar = freshSimilar + overlappingSimilar
+
+  // Only insert favorites while recommendations last. A shared song may fill either slot.
+  val queue = mutableListOf<Song>()
+  if (first != null) queue.add(first)
+  val seen = mutableSetOf<Pair<String, String>>()
+  val favorites = familiar.iterator()
+  var similarCount = 0
+  for (song in prioritizedSimilar) {
+    if (!seen.add(song.source to song.id)) continue
+    queue.add(song)
+    similarCount++
+    if (similarCount % 3 == 0) {
+      for (favorite in favorites) {
+        if (!seen.add(favorite.source to favorite.id)) continue
+        queue.add(favorite)
+        break
+      }
+    }
+  }
+  return queue
+}
 
 class MusicRepository(
   private val api: OnlineMusicApi = OnlineMusicApi(),
@@ -185,68 +229,62 @@ class MusicRepository(
 
   // ---------- heartbeat mode ----------
 
-  /**
-   * Builds a heartbeat (心动模式) radio around [seedSong]. A NetEase sketch is
-   * preferred; when the private playmode endpoint is unavailable the songs are
-   * blended with shuffled local favourites so the queue never runs dry.
-   */
   suspend fun loadHeartbeatSongs(seedSong: Song? = null): Pair<List<Song>, Boolean> {
     val account = store.currentNetEaseAccount()
     val playlists = loadNetEaseUserPlaylists()
     val likedPlaylistId = (playlists.firstOrNull { it.specialType == 5 } ?: playlists.firstOrNull())?.id
-
-    val seed = resolveHeartbeatSeed(seedSong, account.isLoggedIn, likedPlaylistId)
-      ?: return emptyList<Song>() to false
-
-    val (netEaseSongs, fromNetEase) = withNetworkFallback(emptyList<Song>() to false) {
-      api.fetchHeartbeatPlaylist(seed.id, likedPlaylistId, account.cookie)
+    val favorites = withNetworkFallback(emptyList()) { store.favoriteSongs.first() }
+    val seed = resolveHeartbeatSeed(seedSong, account, likedPlaylistId, favorites)
+    val result = if (seed != null) {
+      withNetworkFallback(HeartbeatApiResult()) {
+        api.fetchHeartbeatRecommendations(seed.id, likedPlaylistId, account.cookie)
+      }
+    } else {
+      HeartbeatApiResult()
     }
-    if (fromNetEase && netEaseSongs.isNotEmpty()) {
-      return netEaseSongs.distinctBy { it.source to it.id } to true
-    }
 
-    val localFavorites = withNetworkFallback(emptyList()) { store.favoriteSongs.first() }.shuffled()
-    val mixed = interleave(netEaseSongs, localFavorites)
-      .distinctBy { it.source to it.id }
-      .toMutableList()
-    if (seedSong != null) {
-      mixed.removeAll { it.source == seed.source && it.id == seed.id }
-      mixed.add(0, seed)
+    val similar = result.recommended.toMutableList()
+    if (seed != null && similar.size < 8) {
+      val primaryArtist = seed.resolvedArtists().firstOrNull()
+      if (primaryArtist != null) {
+        similar += loadArtistProfile(primaryArtist.id, primaryArtist.name).hotSongs
+          .filterNot { it.source == seed.source && it.id == seed.id }
+      }
     }
-    return mixed to false
+    val blended = blendHeartbeatQueue(
+      seed = seedSong ?: seed,
+      keepSeedFirst = seedSong != null,
+      similarSongs = similar,
+      familiarSongs = result.familiar + favorites.shuffled(),
+    )
+    val hasFreshSimilarSongs = similar.any { seedSong == null || it.source != seedSong.source || it.id != seedSong.id }
+    return blended to hasFreshSimilarSongs
   }
 
   private suspend fun resolveHeartbeatSeed(
     seedSong: Song?,
-    loggedIn: Boolean,
+    account: NetEaseAccount,
     likedPlaylistId: String?,
+    favorites: List<Song>,
   ): Song? {
-    seedSong?.takeIf { it.source == "netease" && it.id.isNotBlank() }?.let { return it }
-
-    if (loggedIn && !likedPlaylistId.isNullOrBlank()) {
+    fun isNetEase(song: Song) = song.source == "netease" && song.id.isNotBlank()
+    seedSong?.takeIf(::isNetEase)?.let { return it }
+    if (seedSong != null && seedSong.source != "netease") {
+      // searchSongs can fall back to iTunes, whose IDs are unusable on NetEase.
+      val match = withNetworkFallback(null) {
+        api.searchSongs("${seedSong.title} ${seedSong.artist}", limit = 1, neteaseCookie = account.cookie)
+          .firstOrNull()?.takeIf(::isNetEase)
+      }
+      if (match != null) return match
+    }
+    if (account.isLoggedIn && !likedPlaylistId.isNullOrBlank()) {
       val likedSongs = withNetworkFallback(emptyList()) {
         loadPlaylistDetail(likedPlaylistId, limit = 30).second
       }
-      likedSongs.firstOrNull()?.let { return it }
+      likedSongs.firstOrNull(::isNetEase)?.let { return it }
     }
-
-    withNetworkFallback(emptyList()) { store.favoriteSongs.first() }
-      .firstOrNull { it.source == "netease" }
-      ?.let { return it }
-
-    return withNetworkFallback(emptyList()) { loadHomeFeed().dailyPicks }.firstOrNull()
-  }
-
-  private fun interleave(primary: List<Song>, secondary: List<Song>): List<Song> {
-    if (primary.isEmpty()) return secondary
-    if (secondary.isEmpty()) return primary
-    val merged = ArrayList<Song>(primary.size + secondary.size)
-    val larger = maxOf(primary.size, secondary.size)
-    for (index in 0 until larger) {
-      primary.getOrNull(index)?.let { merged.add(it) }
-      secondary.getOrNull(index)?.let { merged.add(it) }
-    }
-    return merged
+    favorites.firstOrNull(::isNetEase)?.let { return it }
+    return withNetworkFallback(emptyList()) { loadHomeFeed().dailyPicks }.firstOrNull(::isNetEase)
   }
 
   // ---------- artists & albums ----------

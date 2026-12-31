@@ -22,11 +22,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -75,8 +73,6 @@ fun HomeScreen(
   onAddToPlaylist: (Song) -> Unit,
   onOpenPlaylist: (OnlinePlaylist) -> Unit,
   modifier: Modifier = Modifier,
-  onStartHeartbeat: () -> Unit = {},
-  isHeartbeatLoading: Boolean = false,
   onArtistClick: (Song) -> Unit = {},
 ) {
   Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
@@ -99,8 +95,6 @@ fun HomeScreen(
           onToggleFavorite = onToggleFavorite,
           onAddToPlaylist = onAddToPlaylist,
           onOpenPlaylist = onOpenPlaylist,
-          onStartHeartbeat = onStartHeartbeat,
-          isHeartbeatLoading = isHeartbeatLoading,
           onArtistClick = onArtistClick,
         )
     }
@@ -151,8 +145,6 @@ private fun HomeFeedContent(
   onToggleFavorite: (Song) -> Unit,
   onAddToPlaylist: (Song) -> Unit,
   onOpenPlaylist: (OnlinePlaylist) -> Unit,
-  onStartHeartbeat: () -> Unit,
-  isHeartbeatLoading: Boolean,
   onArtistClick: (Song) -> Unit,
 ) {
   LazyColumn(
@@ -165,8 +157,6 @@ private fun HomeFeedContent(
         featured = feed.dailyPicks.firstOrNull(),
         secondary = feed.dailyPicks.getOrNull(1),
         onPlay = onPlayDaily,
-        onStartHeartbeat = onStartHeartbeat,
-        isHeartbeatLoading = isHeartbeatLoading,
         onArtistClick = onArtistClick,
       )
     }
@@ -199,16 +189,13 @@ private fun HomeFeedContent(
 }
 
 /**
- * Hero card: badge, featured track, periwinkle play pill, pink Heartbeat Mode pill and stacked
- * dual covers.
+ * Hero card: badge, featured track, a single periwinkle play pill and stacked dual covers.
  */
 @Composable
 private fun DailyRecommendationCard(
   featured: Song?,
   secondary: Song?,
   onPlay: () -> Unit,
-  onStartHeartbeat: () -> Unit,
-  isHeartbeatLoading: Boolean,
   onArtistClick: (Song) -> Unit,
 ) {
   val customCovers = LocalCustomCovers.current
@@ -249,22 +236,12 @@ private fun DailyRecommendationCard(
             },
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          AccentPillButton(
-            text = "播放推荐",
-            onClick = onPlay,
-            leadingIcon = Icons.Filled.PlayArrow,
-            enabled = featured != null,
-          )
-          HeartbeatPillButton(
-            onClick = onStartHeartbeat,
-            isLoading = isHeartbeatLoading,
-            enabled = featured != null,
-          )
-        }
+        AccentPillButton(
+          text = "播放推荐",
+          onClick = onPlay,
+          leadingIcon = Icons.Filled.PlayArrow,
+          enabled = featured != null,
+        )
       }
       Spacer(modifier = Modifier.width(12.dp))
       StackedCovers(
@@ -272,48 +249,6 @@ private fun DailyRecommendationCard(
         secondary = secondary?.effectiveCoverUrl(customCovers).orEmpty(),
       )
     }
-  }
-}
-
-/** Secondary pink-accent glass pill that seeds NetEase Heartbeat Mode from the featured track. */
-@Composable
-private fun HeartbeatPillButton(
-  onClick: () -> Unit,
-  isLoading: Boolean,
-  enabled: Boolean,
-) {
-  val shape = RoundedCornerShape(percent = 50)
-  Row(
-    modifier =
-      Modifier
-        .clip(shape)
-        .background(EchoTheme.palette.favoritePink.copy(alpha = 0.16f))
-        .border(1.dp, EchoTheme.palette.favoritePink.copy(alpha = 0.55f), shape)
-        .clickable(enabled = enabled && !isLoading, onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
-    if (isLoading) {
-      CircularProgressIndicator(
-        color = EchoTheme.palette.favoritePink,
-        strokeWidth = 2.dp,
-        modifier = Modifier.size(16.dp),
-      )
-    } else {
-      Icon(
-        imageVector = Icons.Filled.AutoAwesome,
-        contentDescription = null,
-        tint = EchoTheme.palette.favoritePink,
-        modifier = Modifier.size(16.dp),
-      )
-    }
-    Text(
-      text = "心动模式",
-      color = EchoTheme.palette.favoritePink,
-      style = MaterialTheme.typography.labelLarge,
-      maxLines = 1,
-    )
   }
 }
 
@@ -422,8 +357,6 @@ fun HomeScreenPreview() {
         onToggleFavorite = {},
         onAddToPlaylist = {},
         onOpenPlaylist = {},
-        onStartHeartbeat = {},
-        isHeartbeatLoading = false,
         onArtistClick = {},
       )
     }

@@ -23,8 +23,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.OkHttpClient
@@ -58,6 +60,104 @@ fun normalizeHttpsUrl(url: String?): String {
   return if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 }
 
+private val JsonElement?.jsonObjectOrNull: JsonObject? get() = this as? JsonObject
+private val JsonElement?.jsonArrayOrNull: JsonArray? get() = this as? JsonArray
+
+private fun JsonObject.stringOrEmpty(key: String): String =
+  (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+
+private fun JsonObject.longOrZero(key: String): Long {
+  val el = this[key] as? JsonPrimitive ?: return 0L
+  return el.longOrNull ?: el.doubleOrNull?.toLong() ?: 0L
+}
+
+private fun JsonObject.intOrZero(key: String): Int {
+  val el = this[key] as? JsonPrimitive ?: return 0
+  return el.longOrNull?.toInt() ?: el.doubleOrNull?.toInt() ?: 0
+}
+
+private fun JsonObject.optString(key: String): String? =
+  (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+
+private fun JsonObject.toArtistRef(): ArtistRef = ArtistRef(
+  id = longOrZero("id").takeIf { it != 0L }?.toString().orEmpty(),
+  name = stringOrEmpty("name"),
+)
+
+private fun JsonObject.toSong(): Song? {
+  val id = longOrZero("id")
+  if (id == 0L) return null
+  val artists = (this["ar"].jsonArrayOrNull ?: this["artists"].jsonArrayOrNull)
+    ?.mapNotNull { it.jsonObjectOrNull?.toArtistRef() }
+    ?.filter { it.name.isNotBlank() }
+    ?: emptyList()
+  val albumObj = this["al"].jsonObjectOrNull ?: this["album"].jsonObjectOrNull
+  val duration = longOrZero("dt").ifZero { longOrZero("duration") }
+  return Song(
+    id = id.toString(),
+    title = stringOrEmpty("name"),
+    artist = artists.joinToString("/") { it.name },
+    album = albumObj?.stringOrEmpty("name").orEmpty(),
+    coverUrl = normalizeHttpsUrl(albumObj?.optString("picUrl")),
+    durationMs = duration,
+    source = "netease",
+    artists = artists,
+  )
+}
+
+private fun Long.ifZero(block: () -> Long): Long = if (this == 0L) block() else this
+
+data class HeartbeatApiResult(
+  val recommended: List<Song> = emptyList(),
+  val familiar: List<Song> = emptyList(),
+  val fromNetEaseIntelligence: Boolean = false,
+)
+
+internal fun parseHeartbeatIntelligenceResponse(root: JsonObject?): Pair<List<Song>, List<Song>> {
+  val recommended = mutableListOf<Song>()
+  val familiar = mutableListOf<Song>()
+  for (entry in root?.get("data").jsonArrayOrNull.orEmpty()) {
+    val item = entry.jsonObjectOrNull ?: continue
+    val flag = item["recommended"] as? JsonPrimitive ?: continue
+    if (flag.isString) continue
+    val isRecommendation = flag.booleanOrNull ?: continue
+    val song = item["songInfo"].jsonObjectOrNull?.toSong() ?: continue
+    if (isRecommendation) recommended.add(song) else familiar.add(song)
+  }
+  return recommended.distinctBy { it.source to it.id } to familiar.distinctBy { it.source to it.id }
+}
+
+internal fun rankCollaborativePlaylistSongs(
+  seedSongId: String,
+  playlistTrackLists: List<List<Song>>,
+  limit: Int = 30,
+): List<Song> {
+  if (limit <= 0) return emptyList()
+  val playlists = playlistTrackLists.map { tracks ->
+    tracks.filterNot { it.id == seedSongId }.distinctBy { it.source to it.id }
+  }
+  val counts = playlists.flatten().groupingBy { it.source to it.id }.eachCount()
+  val ranked = mutableListOf<Song>()
+  val seen = mutableSetOf<Pair<String, String>>()
+  for (count in counts.values.distinct().sortedDescending()) {
+    val rounds = playlists.map { tracks ->
+      tracks.filter { counts[it.source to it.id] == count }.iterator()
+    }
+    // A shared track already selected by another playlist doesn't consume this turn.
+    while (rounds.any { it.hasNext() }) {
+      for (tracks in rounds) {
+        for (song in tracks) {
+          if (!seen.add(song.source to song.id)) continue
+          ranked.add(song)
+          if (ranked.size == limit) return ranked
+          break
+        }
+      }
+    }
+  }
+  return ranked
+}
+
 class OnlineMusicApi(
   private val client: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(12, TimeUnit.SECONDS)
@@ -88,16 +188,26 @@ class OnlineMusicApi(
 
   // ---------- internal helpers ----------
 
-  private suspend fun getJson(url: String, headers: okhttp3.Headers = plainHeaders): JsonElement {
-    return withContext(Dispatchers.IO) {
-      val request = Request.Builder().url(url).headers(headers).get().build()
-      client.newCall(request).execute().use { response ->
-        val body = response.body?.string()
-        if (!response.isSuccessful || body.isNullOrBlank()) {
-          throw OnlineMusicException("HTTP ${response.code} for $url")
-        }
-        json.parseToJsonElement(body)
+  private suspend fun getJson(url: String, headers: Headers = plainHeaders): JsonElement =
+    executeJson(Request.Builder().url(url).headers(headers).get().build())
+
+  private suspend fun postFormJson(
+    url: String,
+    params: Map<String, String>,
+    headers: Headers = neteaseHeaders,
+  ): JsonElement {
+    val form = FormBody.Builder()
+    for ((key, value) in params) form.add(key, value)
+    return executeJson(Request.Builder().url(url).headers(headers).post(form.build()).build())
+  }
+
+  private suspend fun executeJson(request: Request): JsonElement = withContext(Dispatchers.IO) {
+    client.newCall(request).execute().use { response ->
+      val body = response.body?.string()
+      if (!response.isSuccessful || body.isNullOrBlank()) {
+        throw OnlineMusicException("HTTP ${response.code} for ${request.url}")
       }
+      json.parseToJsonElement(body)
     }
   }
 
@@ -122,25 +232,6 @@ class OnlineMusicApi(
   }
 
   private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-  private val JsonElement?.jsonObjectOrNull: JsonObject? get() = this as? JsonObject
-  private val JsonElement?.jsonArrayOrNull: JsonArray? get() = this as? JsonArray
-
-  private fun JsonObject.stringOrEmpty(key: String): String =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
-
-  private fun JsonObject.longOrZero(key: String): Long {
-    val el = this[key] as? JsonPrimitive ?: return 0L
-    return el.longOrNull ?: el.doubleOrNull?.toLong() ?: 0L
-  }
-
-  private fun JsonObject.intOrZero(key: String): Int {
-    val el = this[key] as? JsonPrimitive ?: return 0
-    return el.longOrNull?.toInt() ?: el.doubleOrNull?.toInt() ?: 0
-  }
-
-  private fun JsonObject.optString(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
   // ---------- playlists ----------
 
@@ -207,34 +298,6 @@ class OnlineMusicApi(
     )
     return online to enrichCovers(songs)
   }
-
-  private fun JsonObject.toArtistRef(): ArtistRef = ArtistRef(
-    id = longOrZero("id").takeIf { it != 0L }?.toString().orEmpty(),
-    name = stringOrEmpty("name"),
-  )
-
-  private fun JsonObject.toSong(): Song? {
-    val id = longOrZero("id")
-    if (id == 0L) return null
-    val artists = (this["ar"].jsonArrayOrNull ?: this["artists"].jsonArrayOrNull)
-      ?.mapNotNull { it.jsonObjectOrNull?.toArtistRef() }
-      ?.filter { it.name.isNotBlank() }
-      ?: emptyList()
-    val albumObj = this["al"].jsonObjectOrNull ?: this["album"].jsonObjectOrNull
-    val duration = longOrZero("dt").ifZero { longOrZero("duration") }
-    return Song(
-      id = id.toString(),
-      title = stringOrEmpty("name"),
-      artist = artists.joinToString("/") { it.name },
-      album = albumObj?.stringOrEmpty("name").orEmpty(),
-      coverUrl = normalizeHttpsUrl(albumObj?.optString("picUrl")),
-      durationMs = duration,
-      source = "netease",
-      artists = artists,
-    )
-  }
-
-  private fun Long.ifZero(block: () -> Long): Long = if (this == 0L) block() else this
 
   // ---------- search ----------
 
@@ -569,41 +632,95 @@ class OnlineMusicApi(
 
   // ---------- heartbeat mode ----------
 
-  /**
-   * Asks NetEase for its intelligence-mode radio around [songId]. The private
-   * playmode endpoint returns its own ordering and needs both a playlist id and
-   * a session cookie; anything less falls back to the public similar-songs feed,
-   * whose `false` flag tells the caller to blend in local songs.
-   */
+  suspend fun fetchHeartbeatRecommendations(
+    songId: String,
+    playlistId: String?,
+    neteaseCookie: String?,
+  ): HeartbeatApiResult {
+    val (official, familiar) = if (!playlistId.isNullOrBlank() && !neteaseCookie.isNullOrBlank()) {
+      withNetworkFallback(emptyList<Song>() to emptyList<Song>()) {
+        val root = postFormJson(
+          "https://music.163.com/api/playmode/intelligence/list",
+          mapOf(
+            "songId" to songId,
+            "type" to "fromPlayOne",
+            "playlistId" to playlistId,
+            "startMusicId" to songId,
+            "count" to "30",
+          ),
+          neteaseHeadersWith(neteaseCookie),
+        ).jsonObjectOrNull
+        parseHeartbeatIntelligenceResponse(root)
+      }
+    } else {
+      emptyList<Song>() to emptyList<Song>()
+    }
+
+    val recommended = enrichCovers(official).associateByTo(linkedMapOf()) { it.source to it.id }
+    if (recommended.size < 12) {
+      for (song in fetchSimilarSongs(songId, neteaseCookie)) {
+        recommended.putIfAbsent(song.source to song.id, song)
+      }
+    }
+    if (recommended.size < 12) {
+      for (song in fetchSimilarPlaylistSongs(songId, neteaseCookie)) {
+        recommended.putIfAbsent(song.source to song.id, song)
+      }
+    }
+    return HeartbeatApiResult(
+      recommended = recommended.values.toList(),
+      familiar = enrichCovers(familiar),
+      fromNetEaseIntelligence = official.isNotEmpty(),
+    )
+  }
+
+  suspend fun fetchSimilarSongs(
+    songId: String,
+    neteaseCookie: String? = null,
+    limit: Int = 25,
+  ): List<Song> = withNetworkFallback(emptyList()) {
+    val root = postFormJson(
+      "https://music.163.com/api/v1/discovery/simiSong",
+      mapOf("songid" to songId, "limit" to limit.toString(), "offset" to "0"),
+      neteaseHeadersWith(neteaseCookie),
+    ).jsonObjectOrNull
+    val songs = root?.get("songs").jsonArrayOrNull.orEmpty()
+      .mapNotNull { it.jsonObjectOrNull?.toSong() }
+      .distinctBy { it.source to it.id }
+    enrichCovers(songs)
+  }
+
+  suspend fun fetchSimilarPlaylistSongs(
+    songId: String,
+    neteaseCookie: String? = null,
+    maxPlaylists: Int = 3,
+    limit: Int = 30,
+  ): List<Song> = withNetworkFallback(emptyList()) {
+    if (maxPlaylists <= 0 || limit <= 0) return@withNetworkFallback emptyList()
+    val root = getJson(
+      "https://music.163.com/api/discovery/simiPlaylist?songid=${encode(songId)}&limit=5",
+      neteaseHeadersWith(neteaseCookie),
+    ).jsonObjectOrNull
+    val ids = root?.get("playlists").jsonArrayOrNull.orEmpty()
+      .mapNotNull { it.jsonObjectOrNull?.longOrZero("id")?.takeIf { id -> id > 0 }?.toString() }
+      .distinct()
+      .take(maxPlaylists)
+    val playlists = ids.mapNotNull { id ->
+      withNetworkFallback(null) {
+        fetchPlaylistDetail(id, limit = 40, neteaseCookie = neteaseCookie).second
+      }
+    }
+    rankCollaborativePlaylistSongs(songId, playlists, limit)
+  }
+
   suspend fun fetchHeartbeatPlaylist(
     songId: String,
     playlistId: String?,
     neteaseCookie: String?,
   ): Pair<List<Song>, Boolean> {
-    if (!playlistId.isNullOrBlank() && !neteaseCookie.isNullOrBlank()) {
-      val songs = withNetworkFallback(emptyList()) {
-        val root = getJson(
-          "https://music.163.com/api/playmode/intelligence/list?songId=$songId" +
-            "&playlistId=$playlistId&startMusicId=$songId&count=30",
-          neteaseHeadersWith(neteaseCookie),
-        ).jsonObjectOrNull
-        root?.get("data").jsonArrayOrNull.orEmpty()
-          .mapNotNull { it.jsonObjectOrNull?.get("songInfo").jsonObjectOrNull?.toSong() }
-          .distinctBy { it.source to it.id }
-      }
-      if (songs.isNotEmpty()) return songs to true
-    }
-
-    val fallback = withNetworkFallback(emptyList()) {
-      val root = getJson(
-        "https://music.163.com/api/v1/discovery/simiSong?id=$songId&limit=25",
-        neteaseHeadersWith(neteaseCookie),
-      ).jsonObjectOrNull
-      root?.get("songs").jsonArrayOrNull.orEmpty()
-        .mapNotNull { it.jsonObjectOrNull?.toSong() }
-        .distinctBy { it.source to it.id }
-    }
-    return fallback to false
+    val result = fetchHeartbeatRecommendations(songId, playlistId, neteaseCookie)
+    val songs = (result.recommended + result.familiar).distinctBy { it.source to it.id }
+    return songs to result.fromNetEaseIntelligence
   }
 
   // ---------- artists & albums ----------

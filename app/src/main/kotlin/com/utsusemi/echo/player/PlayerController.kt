@@ -174,6 +174,14 @@ class PlayerController(
     if (released || startIndex !in songs.indices) return
     heartbeatJob?.cancel()
     heartbeatJob = null
+    if (state.value.isHeartbeatLoading) {
+      _state.update {
+        it.copy(
+          isHeartbeatLoading = false,
+          playMode = if (it.playMode == PlayMode.HEARTBEAT) PlayMode.ORDER else it.playMode,
+        )
+      }
+    }
     shuffleHistory.clear()
     selectTrack(songs.toList(), startIndex)
   }
@@ -415,36 +423,61 @@ class PlayerController(
   }
 
   fun startHeartbeatMode(seedSong: Song? = null, onResult: ((Boolean, String) -> Unit)? = null) {
-    if (released || state.value.isHeartbeatLoading) return
-    val seed = seedSong ?: state.value.currentSong
+    val current = state.value
+    if (released || current.isHeartbeatLoading) return
+    startHeartbeatModeInternal(
+      seedSong = seedSong ?: current.currentSong,
+      keepCurrentTrackSeamless = seedSong == null && current.currentSong != null,
+      onResult = onResult,
+    )
+  }
+
+  private fun startHeartbeatModeInternal(
+    seedSong: Song?,
+    keepCurrentTrackSeamless: Boolean,
+    onResult: ((Boolean, String) -> Unit)?,
+  ) {
     heartbeatJob?.cancel()
+    val requestedMode = state.value.playMode
     _state.update { it.copy(isHeartbeatLoading = true) }
     heartbeatJob = scope.launch {
-      val message = try {
-        val (songs, fromNetEase) = loadHeartbeatSongs(seed)
-        if (songs.isEmpty()) {
-          null
-        } else {
-          val current = state.value
-          val currentSong = current.currentSong
-          val firstSong = songs.first()
-          if (
-            seedSong == null && current.isPlaying && currentSong != null &&
-            currentSong.source == firstSong.source && currentSong.id == firstSong.id
-          ) {
-            shuffleHistory.clear()
-            _state.value = current.copy(queue = songs, currentIndex = 0, playMode = PlayMode.HEARTBEAT)
-          } else {
-            _state.update { it.copy(playMode = PlayMode.HEARTBEAT) }
-            shuffleHistory.clear()
-            selectTrack(songs.toList(), 0)
-          }
-          if (fromNetEase) "已启动网易云账号心动模式" else "已启动心动模式（相似歌曲推荐）"
-        }
-      } finally {
+      val (songs, fromSimilar) = loadHeartbeatSongs(seedSong)
+      // playQueue cancels this job even when the replacement has the same seed.
+      currentCoroutineContext().ensureActive()
+      val current = state.value
+      if (released || current.playMode != requestedMode) return@launch
+
+      val currentSong = current.currentSong
+      val upcoming = if (keepCurrentTrackSeamless && currentSong != null) {
+        songs.filterNot { it.source == currentSong.source && it.id == currentSong.id }
+      } else {
+        songs
+      }
+      if (upcoming.isEmpty()) {
+        val fallback = requestedMode == PlayMode.HEARTBEAT
+        _state.value = current.copy(
+          playMode = if (fallback) PlayMode.ORDER else requestedMode,
+          isHeartbeatLoading = false,
+        )
+        onResult?.invoke(false, if (fallback) "暂未获取到相似推荐，已切回顺序播放" else "启动心动模式失败，请稍后重试")
+        return@launch
+      }
+
+      shuffleHistory.clear()
+      if (keepCurrentTrackSeamless && currentSong != null) {
+        // Leave the Media3 item, playback position and play/pause intent untouched.
+        _state.value = current.copy(
+          queue = listOf(currentSong) + upcoming,
+          currentIndex = 0,
+          playMode = PlayMode.HEARTBEAT,
+          isHeartbeatLoading = false,
+        )
+      } else {
+        _state.update { it.copy(playMode = PlayMode.HEARTBEAT) }
+        selectTrack(songs, 0)
         _state.update { it.copy(isHeartbeatLoading = false) }
       }
-      onResult?.invoke(message != null, message ?: "启动心动模式失败，请稍后重试")
+      onResult?.invoke(true, if (fromSimilar) "已开启心动模式，为你推荐同风格歌曲" else "已开启心动模式")
     }
   }
 
@@ -463,24 +496,47 @@ class PlayerController(
       currentIndex in queue.indices && currentIndex >= queue.lastIndex - 1
 
   private suspend fun prefetchHeartbeatSongs(queue: List<Song>) {
-    val (songs, _) = loadHeartbeatSongs(queue.lastOrNull())
-    val current = state.value
-    if (!current.needsHeartbeatPrefetch() || current.queue != queue) return
     val seen = queue.mapTo(mutableSetOf()) { it.source to it.id }
-    val unseen = songs.filter { seen.add(it.source to it.id) }
-    if (unseen.isNotEmpty()) _state.value = current.copy(queue = queue + unseen)
+    val last = queue.lastOrNull() ?: return
+    val alternate = queue.asReversed().firstOrNull { it.source != last.source || it.id != last.id }
+    for (seed in listOfNotNull(last, alternate)) {
+      val (songs, _) = loadHeartbeatSongs(seed)
+      val current = state.value
+      if (!current.needsHeartbeatPrefetch() || current.queue != queue) return
+      val unseen = songs.filter { seen.add(it.source to it.id) }
+      if (unseen.isNotEmpty()) {
+        _state.value = current.copy(queue = queue + unseen)
+        return
+      }
+    }
   }
 
-  fun cyclePlayMode() {
+  fun cyclePlayMode() = cyclePlayMode(onModeChanged = null)
+
+  fun cyclePlayMode(onModeChanged: ((PlayMode, String) -> Unit)?) {
+    if (released) return
     shuffleHistory.clear()
-    _state.update { current ->
-      val nextMode = when (current.playMode) {
-        PlayMode.ORDER -> PlayMode.REPEAT_ONE
-        PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
-        PlayMode.SHUFFLE, PlayMode.HEARTBEAT -> PlayMode.ORDER
+    heartbeatJob?.cancel()
+    heartbeatJob = null
+    val current = state.value
+    val (mode, message) = when (current.playMode) {
+      PlayMode.ORDER -> PlayMode.REPEAT_ONE to "单曲循环"
+      PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE to "随机播放"
+      PlayMode.SHUFFLE -> {
+        // Publish both flags together so prefetch cannot run against the old queue.
+        _state.value = current.copy(playMode = PlayMode.HEARTBEAT, isHeartbeatLoading = true)
+        startHeartbeatModeInternal(
+          seedSong = current.currentSong,
+          keepCurrentTrackSeamless = current.currentSong != null,
+        ) { success, msg ->
+          onModeChanged?.invoke(if (success) PlayMode.HEARTBEAT else PlayMode.ORDER, msg)
+        }
+        return
       }
-      current.copy(playMode = nextMode)
+      PlayMode.HEARTBEAT -> PlayMode.ORDER to "顺序播放"
     }
+    _state.value = current.copy(playMode = mode, isHeartbeatLoading = false)
+    onModeChanged?.invoke(mode, message)
   }
 
   fun removeFromQueue(index: Int) {

@@ -149,7 +149,7 @@ fun SettingsScreen(
 
     Spacer(modifier = Modifier.height(14.dp))
 
-    SettingsGroup(title = "歌词上岛") {
+    SettingsGroup(title = "流体云实时歌词") {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,

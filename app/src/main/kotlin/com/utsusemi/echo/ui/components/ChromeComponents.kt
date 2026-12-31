@@ -47,7 +47,6 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
@@ -79,18 +78,22 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -109,6 +112,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.utsusemi.echo.data.AppUpdateInstaller
 import com.utsusemi.echo.model.ArtistRef
@@ -679,47 +683,87 @@ private val bottomTabs =
   listOf(
     BottomTab("主页", Icons.Filled.Home),
     BottomTab("歌单", Icons.Filled.LibraryMusic),
-    BottomTab("排行榜", Icons.Filled.Leaderboard),
     BottomTab("设置", Icons.Filled.Settings),
   )
 
 /**
- * Pill-shaped floating bottom navigation bar with a sliding active pill.
+ * Liquid-glass (液态玻璃) floating bottom navigation dock.
  *
- * Besides normal taps, dragging horizontally across the buttons moves the pill in real time and
- * switches the visible tab as soon as the finger enters another button, with a light haptic tick
- * on every switch.
+ * A translucent glass shell hosts a silky sliding pill that tracks the finger in real time,
+ * stretches like liquid while dragging, and reports a continuous page fraction so the underlying
+ * pager glides with the finger. Taps and drags both settle with an elastic spring bounce.
  */
 @Composable
 fun FloatingBottomNavBar(
   selectedIndex: Int,
   onSelectIndex: (Int) -> Unit,
   modifier: Modifier = Modifier,
+  pagerProgress: Float = selectedIndex.toFloat(),
+  onDragPageFraction: ((Float) -> Unit)? = null,
 ) {
   val palette = EchoTheme.palette
-  val shape = RoundedCornerShape(32.dp)
+  val shape = RoundedCornerShape(34.dp)
   val pillShape = RoundedCornerShape(percent = 50)
   val haptics = LocalHapticFeedback.current
   val density = LocalDensity.current
   val tabCount = bottomTabs.size
+  val maxTabPos = (tabCount - 1).toFloat()
 
   var trackWidthPx by remember { mutableFloatStateOf(0f) }
   var isDragging by remember { mutableStateOf(false) }
-  var dragPillOffsetPx by remember { mutableFloatStateOf(0f) }
+  var dragTabPos by remember { mutableFloatStateOf(0f) }
+  var dragVelocity by remember { mutableFloatStateOf(0f) }
+  var lastHapticTab by remember { mutableStateOf(-1) }
 
   val tabWidthPx = if (trackWidthPx > 0f) trackWidthPx / tabCount else 0f
-  val animatedPillOffsetPx by
+
+  // Continuous tab-index space: follow the finger 1:1 while dragging, and lock directly to the
+  // spring-animated pagerProgress when linked to a pager (eliminating double-damping lag).
+  val animatedTabPos by
     animateFloatAsState(
-      targetValue = selectedIndex * tabWidthPx,
-      animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-      label = "bottomNavPill",
+      targetValue = pagerProgress.coerceIn(0f, maxTabPos),
+      animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+      label = "bottomNavLiquidPill",
     )
-  val pillOffsetPx = if (isDragging) dragPillOffsetPx else animatedPillOffsetPx
+  val effectiveTabPos =
+    when {
+      isDragging -> dragTabPos
+      onDragPageFraction != null -> pagerProgress.coerceIn(0f, maxTabPos)
+      else -> animatedTabPos
+    }
+
+  // Liquid stretch & lift: grabbing swells the glass droplet gently, faster swipes stretch it
+  // horizontally, and releasing rebounds with a tactile spring settle.
+  val speedFactor = (abs(dragVelocity) / 36f).coerceIn(0f, 1f)
+  val pillScaleX by
+    animateFloatAsState(
+      targetValue = if (isDragging) 1.05f + 0.11f * speedFactor else 1f,
+      animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow),
+      label = "liquidPillScaleX",
+    )
+  val pillScaleY by
+    animateFloatAsState(
+      targetValue = if (isDragging) 1.04f + 0.05f * speedFactor else 1f,
+      animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow),
+      label = "liquidPillScaleY",
+    )
+
+  // Bleed off drag velocity between pointer events so the stretch settles when the finger pauses.
+  LaunchedEffect(isDragging) {
+    if (!isDragging) {
+      dragVelocity = 0f
+      return@LaunchedEffect
+    }
+    while (true) {
+      withFrameNanos { }
+      dragVelocity *= 0.88f
+    }
+  }
 
   // The gesture block is keyed on Unit, so everything it reads must come from updated states.
-  val currentSelectedIndex by rememberUpdatedState(selectedIndex)
-  val currentAnimatedOffsetPx by rememberUpdatedState(animatedPillOffsetPx)
+  val currentEffectiveTabPos by rememberUpdatedState(effectiveTabPos)
   val currentOnSelectIndex by rememberUpdatedState(onSelectIndex)
+  val currentOnDragPageFraction by rememberUpdatedState(onDragPageFraction)
 
   Box(
     modifier =
@@ -727,8 +771,23 @@ fun FloatingBottomNavBar(
         .fillMaxWidth()
         .height(68.dp)
         .clip(shape)
-        .background(palette.glassCardFill)
-        .border(1.dp, palette.glassBorder, shape)
+        .background(palette.glassCardFill.copy(alpha = 0.84f))
+        .background(
+          Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.10f),
+            0.32f to Color.White.copy(alpha = 0.03f),
+            1f to Color.Transparent,
+          )
+        )
+        .border(
+          width = 1.dp,
+          brush =
+            Brush.verticalGradient(
+              0f to Color.White.copy(alpha = 0.24f),
+              1f to Color.White.copy(alpha = 0.06f),
+            ),
+          shape = shape,
+        )
         .padding(horizontal = 8.dp, vertical = 8.dp),
   ) {
     Box(
@@ -739,42 +798,122 @@ fun FloatingBottomNavBar(
           .pointerInput(Unit) {
             val gestureTabWidth = size.width / tabCount.toFloat()
             if (gestureTabWidth <= 0f) return@pointerInput
-            val maxOffset = size.width - gestureTabWidth
             detectHorizontalDragGestures(
               onDragStart = {
+                // Start from the currently displayed position so the pill never jumps.
                 isDragging = true
-                dragPillOffsetPx = currentAnimatedOffsetPx.coerceIn(0f, maxOffset)
+                dragTabPos = currentEffectiveTabPos.coerceIn(0f, maxTabPos)
+                dragVelocity = 0f
+                lastHapticTab = dragTabPos.roundToInt().coerceIn(0, tabCount - 1)
               },
-              onDragEnd = { isDragging = false },
-              onDragCancel = { isDragging = false },
+              onDragEnd = {
+                val target = dragTabPos.roundToInt().coerceIn(0, tabCount - 1)
+                isDragging = false
+                dragVelocity = 0f
+                currentOnSelectIndex(target)
+              },
+              onDragCancel = {
+                val target = dragTabPos.roundToInt().coerceIn(0, tabCount - 1)
+                isDragging = false
+                dragVelocity = 0f
+                currentOnSelectIndex(target)
+              },
               onHorizontalDrag = { change, dragAmount ->
                 change.consume()
-                dragPillOffsetPx = (dragPillOffsetPx + dragAmount).coerceIn(0f, maxOffset)
-                val hoveredIndex =
-                  (change.position.x / gestureTabWidth).toInt().coerceIn(0, tabCount - 1)
-                if (hoveredIndex != currentSelectedIndex) {
+                val next = (dragTabPos + dragAmount / gestureTabWidth).coerceIn(0f, maxTabPos)
+                dragVelocity = dragVelocity * 0.70f + dragAmount * 0.30f
+                dragTabPos = next
+                // Let the pager glide with the finger in real time.
+                currentOnDragPageFraction?.invoke(next)
+                val hovered = next.roundToInt().coerceIn(0, tabCount - 1)
+                if (hovered != lastHapticTab) {
+                  lastHapticTab = hovered
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  currentOnSelectIndex(hoveredIndex)
                 }
               },
             )
           },
     ) {
       if (tabWidthPx > 0f) {
+        val glowRadiusPx = with(density) { 96.dp.toPx() }
         Box(
           modifier =
             Modifier
-              .offset { IntOffset(pillOffsetPx.roundToInt(), 0) }
+              .offset { IntOffset((effectiveTabPos * tabWidthPx).roundToInt(), 0) }
               .width(with(density) { tabWidthPx.toDp() })
               .fillMaxHeight()
-              .clip(pillShape)
-              .background(palette.navActivePill)
-        )
+              .graphicsLayer {
+                scaleX = pillScaleX
+                scaleY = pillScaleY
+              }
+              .clip(pillShape),
+        ) {
+          // Ambient accent glow behind the glass body.
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .background(
+                  Brush.radialGradient(
+                    colors = listOf(palette.accent.copy(alpha = 0.30f), Color.Transparent),
+                    radius = glowRadiusPx,
+                  )
+                )
+          )
+          // Translucent tinted glass body.
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .background(
+                  Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (isDragging) 0.24f else 0.16f),
+                    0.16f to palette.accent.copy(alpha = 0.30f),
+                    0.5f to palette.navActivePill.copy(alpha = 0.85f),
+                    1f to palette.accent.copy(alpha = 0.16f),
+                  )
+                )
+          )
+          // Top liquid specular reflection strip.
+          Box(
+            modifier =
+              Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth(0.80f)
+                .height(15.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(
+                  Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (isDragging) 0.42f else 0.30f),
+                    1f to Color.Transparent,
+                  )
+                )
+          )
+          // Crisp luminous glass rim.
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .border(
+                  width = 1.2.dp,
+                  brush =
+                    Brush.verticalGradient(
+                      0f to Color.White.copy(alpha = 0.48f),
+                      1f to palette.accent.copy(alpha = 0.28f),
+                    ),
+                  shape = pillShape,
+                )
+          )
+        }
       }
 
       Row(modifier = Modifier.fillMaxSize()) {
         bottomTabs.forEachIndexed { index, tab ->
-          val active = index == selectedIndex
+          // Continuous refraction: the closer the pill, the brighter and larger the tab content.
+          val proximity = (1f - abs(effectiveTabPos - index)).coerceIn(0f, 1f)
+          val iconTint = lerp(palette.textTertiary, palette.accent, proximity)
+          val labelColor = lerp(palette.textTertiary, palette.textPrimary, proximity)
+          val lensScale = 1f + 0.08f * proximity
           Column(
             modifier =
               Modifier
@@ -788,13 +927,19 @@ fun FloatingBottomNavBar(
             Icon(
               imageVector = tab.icon,
               contentDescription = tab.label,
-              tint = if (active) palette.accent else palette.textTertiary,
-              modifier = Modifier.size(22.dp),
+              tint = iconTint,
+              modifier =
+                Modifier
+                  .size(22.dp)
+                  .graphicsLayer {
+                    scaleX = lensScale
+                    scaleY = lensScale
+                  },
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
               text = tab.label,
-              color = if (active) palette.textPrimary else palette.textTertiary,
+              color = labelColor,
               style = MaterialTheme.typography.labelSmall,
               fontSize = 11.sp,
               maxLines = 1,

@@ -1,5 +1,7 @@
 package com.utsusemi.echo
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,8 +39,6 @@ import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.resolvedArtists
 import com.utsusemi.echo.ui.AppViewModelFactory
 import com.utsusemi.echo.ui.ArtistDetailViewModel
-import com.utsusemi.echo.ui.ChartsViewModel
-import com.utsusemi.echo.ui.HomeUiState
 import com.utsusemi.echo.ui.HomeViewModel
 import com.utsusemi.echo.ui.LibraryViewModel
 import com.utsusemi.echo.ui.PlaylistDetailType
@@ -48,7 +48,6 @@ import com.utsusemi.echo.ui.SettingsViewModel
 import com.utsusemi.echo.ui.UpdateUiState
 import com.utsusemi.echo.ui.account.NetEaseLoginScreen
 import com.utsusemi.echo.ui.artist.ArtistDetailScreen
-import com.utsusemi.echo.ui.charts.ChartsScreen
 import com.utsusemi.echo.ui.components.AddToPlaylistSheet
 import com.utsusemi.echo.ui.components.AppUpdateDialog
 import com.utsusemi.echo.ui.components.AmbientBackground
@@ -65,13 +64,14 @@ import com.utsusemi.echo.ui.playlist.PlaylistDetailScreen
 import com.utsusemi.echo.ui.search.SearchScreen
 import com.utsusemi.echo.ui.settings.CustomSourceScreen
 import com.utsusemi.echo.ui.settings.SettingsScreen
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-private const val TAB_COUNT = 4
+private const val TAB_COUNT = 3
 
 /**
- * Stage 3 root: Navigation 3 back stack, a swipeable [HorizontalPager] hosting the four top-level
- * tabs, persistent floating chrome (mini player + bottom nav + in-app lyric island), the
+ * Stage 3 root: Navigation 3 back stack, a [HorizontalPager] hosting the three top-level tabs
+ * (主页 / 歌单 / 设置), persistent floating chrome (mini player + bottom nav + in-app lyric island), the
  * full-screen player overlay, sheets and snackbar feedback.
  */
 @Composable
@@ -106,11 +106,6 @@ fun MainNavigation(
   val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
   val neteasePlaylists by libraryViewModel.neteasePlaylists.collectAsStateWithLifecycle()
   val favoriteKeys = remember(favoriteSongs) { favoriteSongs.map(::favoriteKey).toSet() }
-
-  val chartsViewModel: ChartsViewModel = viewModel(factory = factory)
-  val toplists by chartsViewModel.toplists.collectAsStateWithLifecycle()
-  val chartsLoading by chartsViewModel.isLoading.collectAsStateWithLifecycle()
-  val chartsError by chartsViewModel.error.collectAsStateWithLifecycle()
 
   val detailViewModel: PlaylistDetailViewModel = viewModel(factory = factory)
   val detailState by detailViewModel.uiState.collectAsStateWithLifecycle()
@@ -296,11 +291,6 @@ fun MainNavigation(
                             playlist.coverUrl,
                           )
                         },
-                        onStartHeartbeat = {
-                          val feed = (homeState as? HomeUiState.Success)?.feed
-                          startHeartbeat(feed?.dailyPicks?.firstOrNull())
-                        },
-                        isHeartbeatLoading = playbackState.isHeartbeatLoading,
                         onArtistClick = ::openArtistForSong,
                       )
                     1 ->
@@ -346,16 +336,6 @@ fun MainNavigation(
                         isHeartbeatLoading = playbackState.isHeartbeatLoading,
                       )
                     2 ->
-                      ChartsScreen(
-                        toplists = toplists,
-                        isLoading = chartsLoading,
-                        error = chartsError,
-                        onRefresh = chartsViewModel::refresh,
-                        onOpenChart = { chart ->
-                          openDetail(PlaylistDetailType.ONLINE, chart.id, chart.name, chart.coverUrl)
-                        },
-                      )
-                    else ->
                       SettingsScreen(
                         settings = appSettings,
                         neteaseAccount = neteaseAccount,
@@ -379,7 +359,7 @@ fun MainNavigation(
                         },
                         onToggleLyricIsland = { enabled ->
                           settingsViewModel.setLyricIslandEnabled(enabled)
-                          notify(if (enabled) "已开启歌词上岛" else "已关闭歌词上岛")
+                          notify(if (enabled) "已开启流体云实时歌词" else "已关闭流体云实时歌词")
                         },
                         customCoverCount = customCovers.size,
                         onClearCustomCovers = {
@@ -524,8 +504,24 @@ fun MainNavigation(
         }
         if (isTopLevel) {
           FloatingBottomNavBar(
-            selectedIndex = pagerState.currentPage,
-            onSelectIndex = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+            selectedIndex = pagerState.currentPage.coerceIn(0, TAB_COUNT - 1),
+            onSelectIndex = { index ->
+              scope.launch {
+                pagerState.animateScrollToPage(
+                  page = index,
+                  animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                )
+              }
+            },
+            pagerProgress =
+              (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (TAB_COUNT - 1).toFloat()),
+            onDragPageFraction = { fraction ->
+              val clamped = fraction.coerceIn(0f, (TAB_COUNT - 1).toFloat())
+              val nearest = clamped.roundToInt().coerceIn(0, TAB_COUNT - 1)
+              val offset = (clamped - nearest).coerceIn(-0.5f, 0.5f)
+              scope.launch { pagerState.scrollToPage(nearest, offset) }
+            },
           )
         }
       }
@@ -541,17 +537,10 @@ fun MainNavigation(
         onNext = player::skipNext,
         onPrevious = player::skipPrevious,
         onSeek = player::seekTo,
-        onCyclePlayMode = player::cyclePlayMode,
+        onCyclePlayMode = { player.cyclePlayMode { _, msg -> notify(msg) } },
         onToggleFavorite = { playbackState.currentSong?.let(::toggleFavorite) },
         onAddToPlaylist = { playbackState.currentSong?.let { songForPlaylist = it } },
         onOpenQueue = { showQueueSheet = true },
-        onStartHeartbeat = { startHeartbeat(playbackState.currentSong) },
-        onToggleLyricIsland = {
-          val enabled = !appSettings.lyricIslandEnabled
-          settingsViewModel.setLyricIslandEnabled(enabled)
-          notify(if (enabled) "已开启流体云实时歌词" else "已关闭流体云实时歌词")
-        },
-        lyricIslandEnabled = appSettings.lyricIslandEnabled,
         onArtistClick = { song ->
           showFullPlayer = false
           openArtistForSong(song)

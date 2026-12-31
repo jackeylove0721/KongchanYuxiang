@@ -254,7 +254,7 @@ private fun HeartbeatBannerCard(onClick: () -> Unit, isLoading: Boolean) {
     Spacer(modifier = Modifier.width(14.dp))
     Column(modifier = Modifier.weight(1f)) {
       Text(
-        text = "网易云心动模式",
+        text = "心动模式",
         color = palette.textPrimary,
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
@@ -262,7 +262,7 @@ private fun HeartbeatBannerCard(onClick: () -> Unit, isLoading: Boolean) {
         overflow = TextOverflow.Ellipsis,
       )
       Text(
-        text = "基于你的红心喜欢智能推荐",
+        text = "智能推荐同风格相似歌曲",
         color = palette.textSecondary,
         style = MaterialTheme.typography.bodySmall,
         maxLines = 1,
