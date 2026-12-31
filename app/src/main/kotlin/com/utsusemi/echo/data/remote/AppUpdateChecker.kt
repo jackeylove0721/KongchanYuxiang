@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,15 +46,19 @@ class AppUpdateChecker(
     .build(),
 ) {
 
-  suspend fun fetchLatestRelease(repoSlug: String): Result<AppReleaseInfo> {
+  suspend fun fetchLatestRelease(
+    repoSlug: String,
+    includePrerelease: Boolean = false,
+  ): Result<AppReleaseInfo> {
     val slug = normalizeRepoSlug(repoSlug)
     if (slug.isBlank()) {
       return Result.failure(AppUpdateException(INVALID_REPO_MESSAGE))
     }
     return try {
       withContext(Dispatchers.IO) {
+        val endpoint = if (includePrerelease) "releases?per_page=10" else "releases/latest"
         val request = Request.Builder()
-          .url("$GITHUB_RELEASES_API/$slug/releases/latest")
+          .url("$GITHUB_RELEASES_API/$slug/$endpoint")
           .header("Accept", GITHUB_ACCEPT_HEADER)
           .header("User-Agent", UPDATE_USER_AGENT)
           .get()
@@ -67,7 +72,12 @@ class AppUpdateChecker(
             !response.isSuccessful ->
               Result.failure(AppUpdateException("检查更新失败（HTTP ${response.code}）"))
             else -> {
-              val info = parseGithubReleaseJson(response.body?.string().orEmpty())
+              val body = response.body?.string().orEmpty()
+              val info = if (includePrerelease) {
+                parseLatestReleaseFromListJson(body, includePrerelease = true)
+              } else {
+                parseGithubReleaseJson(body)
+              }
               if (info == null) {
                 Result.failure(AppUpdateException("版本信息解析失败"))
               } else {
@@ -205,8 +215,29 @@ class AppUpdateChecker(
         val remotePart = remote.getOrElse(index) { 0 }
         if (remotePart != currentPart) return remotePart > currentPart
       }
-      return false
+
+      val currentSuffix = prereleaseParts(currentVersion)
+      val remoteSuffix = prereleaseParts(remoteTag)
+      if (currentSuffix.isEmpty()) return false
+      if (remoteSuffix.isEmpty()) return true
+      for (index in 0 until minOf(currentSuffix.size, remoteSuffix.size)) {
+        val left = remoteSuffix[index]
+        val right = currentSuffix[index]
+        if (left == right) continue
+        val leftNumber = left.toLongOrNull()
+        val rightNumber = right.toLongOrNull()
+        return when {
+          leftNumber != null && rightNumber != null -> leftNumber > rightNumber
+          leftNumber != null -> false
+          rightNumber != null -> true
+          else -> left > right
+        }
+      }
+      return remoteSuffix.size > currentSuffix.size
     }
+
+    private fun prereleaseParts(raw: String): List<String> =
+      raw.trim().substringBefore('+').substringAfter('-', "").split('.').filter { it.isNotEmpty() }
 
     fun applyMirrorPrefix(downloadUrl: String, mirrorPrefix: String): String {
       if (mirrorPrefix.isBlank()) return downloadUrl
@@ -218,11 +249,31 @@ class AppUpdateChecker(
     fun parseGithubReleaseJson(rawJson: String): AppReleaseInfo? {
       val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
         ?: return null
+      return parseGithubReleaseObject(root)
+    }
+
+    fun parseLatestReleaseFromListJson(rawJson: String, includePrerelease: Boolean): AppReleaseInfo? {
+      val entries = runCatching { json.parseToJsonElement(rawJson) as? JsonArray }.getOrNull()
+        ?: return null
+      var fallback: AppReleaseInfo? = null
+      for (entry in entries) {
+        val root = entry as? JsonObject ?: continue
+        if (root.booleanOrFalse("draft") || (!includePrerelease && root.booleanOrFalse("prerelease"))) continue
+        val release = parseGithubReleaseObject(root) ?: continue
+        if (release.apkDownloadUrl.isNotBlank()) return release
+        if (fallback == null) fallback = release
+      }
+      return fallback
+    }
+
+    private fun parseGithubReleaseObject(root: JsonObject): AppReleaseInfo? {
       val tagName = root.stringOrEmpty("tag_name")
       if (tagName.isBlank()) return null
-      val apkAsset = (root["assets"] as? JsonArray).orEmpty()
+      val apkAssets = (root["assets"] as? JsonArray).orEmpty()
         .mapNotNull { it as? JsonObject }
-        .firstOrNull { asset -> asset.stringOrEmpty("name").endsWith(".apk", ignoreCase = true) }
+        .filter { asset -> asset.stringOrEmpty("name").endsWith(".apk", ignoreCase = true) }
+      val apkAsset = apkAssets.firstOrNull { it.stringOrEmpty("browser_download_url").isNotBlank() }
+        ?: apkAssets.firstOrNull()
       return AppReleaseInfo(
         tagName = tagName,
         title = root.stringOrEmpty("name"),
@@ -232,6 +283,7 @@ class AppUpdateChecker(
         apkName = apkAsset?.stringOrEmpty("name").orEmpty(),
         apkSizeBytes = apkAsset?.longOrZero("size") ?: 0L,
         publishedAt = root.stringOrEmpty("published_at"),
+        isPrerelease = root.booleanOrFalse("prerelease"),
       )
     }
 
@@ -244,6 +296,9 @@ class AppUpdateChecker(
 
     private fun JsonObject.stringOrEmpty(key: String): String =
       (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+
+    private fun JsonObject.booleanOrFalse(key: String): Boolean =
+      (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
 
     private fun JsonObject.longOrZero(key: String): Long {
       val element = this[key] as? JsonPrimitive ?: return 0L

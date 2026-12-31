@@ -11,8 +11,8 @@ android {
     applicationId = "com.utsusemi.echo"
     minSdk = 26
     targetSdk = 35
-    versionCode = 2
-    versionName = "1.0.5-beta"
+    versionCode = 3
+    versionName = "1.0.6-beta"
   }
 
   buildTypes {

@@ -370,6 +370,7 @@ fun MainNavigation(
                         updateState = updateState,
                         onCheckUpdates = { settingsViewModel.checkForUpdates(silent = false) },
                         onToggleAutoCheckUpdates = settingsViewModel::setAutoCheckUpdates,
+                        onToggleReceiveBetaUpdates = settingsViewModel::setReceiveBetaUpdates,
                         onSaveUpdateConfig = { repo, mirror ->
                           settingsViewModel.setUpdateConfig(repo, mirror)
                           notify("已保存更新源设置")
@@ -537,7 +538,7 @@ fun MainNavigation(
         onNext = player::skipNext,
         onPrevious = player::skipPrevious,
         onSeek = player::seekTo,
-        onCyclePlayMode = { player.cyclePlayMode { _, msg -> notify(msg) } },
+        onCyclePlayMode = { player.cyclePlayMode() },
         onToggleFavorite = { playbackState.currentSong?.let(::toggleFavorite) },
         onAddToPlaylist = { playbackState.currentSong?.let { songForPlaylist = it } },
         onOpenQueue = { showQueueSheet = true },

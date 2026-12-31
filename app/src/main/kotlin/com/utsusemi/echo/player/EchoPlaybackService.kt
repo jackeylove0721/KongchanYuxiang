@@ -55,6 +55,7 @@ class EchoPlaybackService : MediaSessionService() {
 
   override fun onCreate() {
     super.onCreate()
+    val container = (application as EchoApp).container
     val audioAttributes = AudioAttributes.Builder()
       .setUsage(C.USAGE_MEDIA)
       .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -63,13 +64,16 @@ class EchoPlaybackService : MediaSessionService() {
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(true)
       .build()
-    forwardingPlayer = FluidCloudForwardingPlayer(exoPlayer)
+    forwardingPlayer = FluidCloudForwardingPlayer(
+      exoPlayer,
+      onSkipNext = { container.playerController.skipNext() },
+      onSkipPrevious = { container.playerController.skipPrevious() },
+    )
     bitmapLoader = EchoBitmapLoader(this)
     val notificationProvider = FluidCloudNotificationProvider(this)
     setMediaNotificationProvider(notificationProvider)
     mediaSession = createSession()
 
-    val container = (application as EchoApp).container
     serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     serviceScope.launch {
       combine(
@@ -90,8 +94,14 @@ class EchoPlaybackService : MediaSessionService() {
           effectiveCoverUrl = song?.effectiveCoverUrl(covers).orEmpty(),
           lyrics = state.lyrics,
           activeLyric = activeLyric,
+          canSkipNext = container.playerController.canSkipNext(state),
+          canSkipPrevious = container.playerController.canSkipPrevious(state),
         )
       }.distinctUntilChanged().collect { snapshot ->
+        forwardingPlayer.updateTransportAvailability(
+          canNext = snapshot.canSkipNext,
+          canPrevious = snapshot.canSkipPrevious,
+        )
         val song = snapshot.song
         if (song == null) {
           notificationProvider.currentTickerText = null
@@ -174,12 +184,61 @@ private data class FluidCloudSnapshot(
   val effectiveCoverUrl: String,
   val lyrics: List<LyricLine>,
   val activeLyric: LyricLine?,
+  val canSkipNext: Boolean,
+  val canSkipPrevious: Boolean,
 )
 
 @UnstableApi
-private class FluidCloudForwardingPlayer(delegate: Player) : ForwardingPlayer(delegate) {
+private class FluidCloudForwardingPlayer(
+  delegate: Player,
+  private val onSkipNext: () -> Unit,
+  private val onSkipPrevious: () -> Unit,
+) : ForwardingPlayer(delegate) {
   private var liveMetadata: MediaMetadata? = null
+  private var canSkipNext = false
+  private var canSkipPrevious = false
   private val trackedListeners = CopyOnWriteArraySet<Player.Listener>()
+
+  init {
+    // ForwardingPlayer passes through ExoPlayer's raw commands on track changes.
+    // Restore the queue commands before the other listeners receive the batched onEvents.
+    delegate.addListener(object : Player.Listener {
+      override fun onEvents(player: Player, events: Player.Events) {
+        if (!events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) return
+        val commands = availableCommands
+        if (commands != player.availableCommands) {
+          trackedListeners.forEach { it.onAvailableCommandsChanged(commands) }
+        }
+      }
+    })
+  }
+
+  override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+    .addIf(Player.COMMAND_SEEK_TO_NEXT, canSkipNext)
+    .addIf(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, canSkipNext)
+    .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, canSkipPrevious)
+    .addIf(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, canSkipPrevious)
+    .build()
+
+  override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+  override fun hasNextMediaItem(): Boolean = canSkipNext
+  override fun hasPreviousMediaItem(): Boolean = canSkipPrevious
+  override fun seekToNext() = onSkipNext()
+  override fun seekToNextMediaItem() = onSkipNext()
+  override fun seekToPrevious() = onSkipPrevious()
+  override fun seekToPreviousMediaItem() = onSkipPrevious()
+
+  fun updateTransportAvailability(canNext: Boolean, canPrevious: Boolean) {
+    if (canSkipNext == canNext && canSkipPrevious == canPrevious) return
+    canSkipNext = canNext
+    canSkipPrevious = canPrevious
+    val commands = availableCommands
+    val events = Player.Events(FlagSet.Builder().add(Player.EVENT_AVAILABLE_COMMANDS_CHANGED).build())
+    trackedListeners.forEach { listener ->
+      listener.onAvailableCommandsChanged(commands)
+      listener.onEvents(this, events)
+    }
+  }
 
   override fun getMediaMetadata(): MediaMetadata = liveMetadata ?: super.getMediaMetadata()
 

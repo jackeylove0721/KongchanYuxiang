@@ -1631,12 +1631,32 @@ fun AppUpdateDialog(
         titleContentColor = palette.textPrimary,
         textContentColor = palette.textSecondary,
         title = {
-          Text(
-            text = "发现新版本 ${release.tagName}",
-            color = palette.textPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "发现新版本 ${release.tagName}",
+              color = palette.textPrimary,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+            )
+            if (release.isPrerelease) {
+              val pillShape = RoundedCornerShape(percent = 50)
+              Text(
+                text = "测试版",
+                color = palette.accent,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                modifier =
+                  Modifier
+                    .clip(pillShape)
+                    .background(palette.navActivePill)
+                    .border(1.dp, palette.accent.copy(alpha = 0.55f), pillShape)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+          }
         },
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

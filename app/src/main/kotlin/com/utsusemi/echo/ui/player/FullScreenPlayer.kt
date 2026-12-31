@@ -18,14 +18,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +42,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -133,7 +140,8 @@ fun FullScreenPlayerOverlay(
   }
 }
 
-/** Full-screen dark atmospheric player with cover mode and full-screen lyrics mode. */
+/** Full-screen dark atmospheric player with immersive cover mode and full-screen lyrics mode. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FullScreenPlayer(
   playbackState: PlaybackState,
@@ -156,7 +164,6 @@ fun FullScreenPlayer(
 ) {
   val song = playbackState.currentSong
   var lyricsMode by remember { mutableStateOf(false) }
-  val isHeartbeat = playbackState.playMode == PlayMode.HEARTBEAT
 
   // Inner-most enabled BackHandler wins: leave full-screen lyrics before dismissing the player.
   BackHandler(enabled = lyricsMode) { lyricsMode = false }
@@ -180,54 +187,132 @@ fun FullScreenPlayer(
       return@AmbientBackground
     }
 
-    Column(
-      modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)
-    ) {
-      // Ultra-clean top bar: collapse chevron, centered title, and a symmetric spacer on the right.
+    val palette = EchoTheme.palette
+    val customCovers = LocalCustomCovers.current
+    val coverUrl = song.effectiveCoverUrl(customCovers)
+    val hasCustomCover =
+      customCovers.containsKey(songCoverKey(song)) ||
+        (song.album.isNotBlank() && customCovers.containsKey(albumCoverKey(song.album)))
+    var showImportSheet by remember { mutableStateOf(false) }
+
+    // Secondary lyric line: always starts hidden and resets for every song.
+    var subtitleMode by remember(song.source, song.id) { mutableStateOf(LyricSubtitleMode.NONE) }
+    val hasTranslation =
+      playbackState.lyrics.any {
+        !it.translation.isNullOrBlank() && it.translation.trim() != it.text.trim()
+      }
+    val hasRomaji =
+      playbackState.lyrics.any { !it.romaji.isNullOrBlank() && it.romaji.trim() != it.text.trim() }
+    val availableModes =
+      buildList {
+        add(LyricSubtitleMode.NONE)
+        if (hasTranslation) add(LyricSubtitleMode.TRANSLATION)
+        if (hasRomaji) add(LyricSubtitleMode.ROMAJI)
+      }
+
+    // Layer A — atmospheric blurred cover backdrop, shared by cover mode and lyrics mode.
+    CoverImage(
+      url = coverUrl,
+      modifier = Modifier.fillMaxSize().blur(radius = 36.dp),
+      shape = RectangleShape,
+      contentDescription = null,
+    )
+    Box(
+      modifier =
+        Modifier
+          .fillMaxSize()
+          .background(palette.backdropTop.copy(alpha = if (lyricsMode) 0.78f else 0.52f))
+    )
+
+    // Layer B — immersive full-bleed hero cover whose edges melt into the blurred backdrop.
+    if (!lyricsMode) {
+      Box(
+        modifier =
+          Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .fillMaxHeight(0.64f)
+            .combinedClickable(
+              onClick = { lyricsMode = true },
+              onLongClick = { showImportSheet = true },
+            )
+      ) {
+        Box(
+          modifier =
+            Modifier
+              .fillMaxSize()
+              .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+              .drawWithContent {
+                drawContent()
+                // Bottom feather plus a light top soften, applied as one full-layer mask.
+                drawRect(
+                  brush =
+                    Brush.verticalGradient(
+                      0f to Color.Transparent,
+                      0.05f to Color.Black,
+                      0.58f to Color.Black,
+                      1f to Color.Transparent,
+                    ),
+                  blendMode = BlendMode.DstIn,
+                )
+                // Soft left / right outer edges.
+                drawRect(
+                  brush =
+                    Brush.horizontalGradient(
+                      0f to Color.Transparent,
+                      0.07f to Color.Black,
+                      0.93f to Color.Black,
+                      1f to Color.Transparent,
+                    ),
+                  blendMode = BlendMode.DstIn,
+                )
+              }
+        ) {
+          CoverImage(
+            url = coverUrl,
+            modifier = Modifier.fillMaxSize(),
+            shape = RectangleShape,
+            contentDescription = song.title,
+          )
+        }
+        CircleGlassButton(
+          icon = Icons.Filled.AddPhotoAlternate,
+          contentDescription = "引入/更换专辑封面",
+          onClick = { showImportSheet = true },
+          modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 28.dp),
+          size = 36.dp,
+          tint = palette.accent,
+        )
+      }
+    }
+
+    // Bottom scrim so white lyrics, title, slider and buttons stay crisp on bright covers.
+    Box(
+      modifier =
+        Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .fillMaxHeight(0.58f)
+          .background(
+            Brush.verticalGradient(
+              0f to Color.Transparent,
+              0.5f to Color.Black.copy(alpha = 0.62f),
+              1f to palette.backdropBottom.copy(alpha = 0.88f),
+            )
+          )
+    )
+
+    Column(modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)) {
+      // Ultra-clean top bar: nothing but the collapse chevron.
       Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         CircleGlassButton(
           icon = Icons.Filled.KeyboardArrowDown,
           contentDescription = if (lyricsMode) "返回封面" else "收起播放器",
           onClick = { if (lyricsMode) lyricsMode = false else onDismiss() },
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          if (lyricsMode) {
-            val pillShape = RoundedCornerShape(percent = 50)
-            Row(
-              modifier =
-                Modifier
-                  .clip(pillShape)
-                  .background(EchoTheme.palette.glassCardFill)
-                  .border(1.dp, EchoTheme.palette.glassBorder, pillShape)
-                  .clickable { lyricsMode = false }
-                  .padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "歌词 · 返回封面",
-                color = EchoTheme.palette.textSecondary,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-              )
-            }
-          } else {
-            Text(
-              text = "正在播放",
-              color = EchoTheme.palette.textSecondary,
-              style = MaterialTheme.typography.labelLarge,
-            )
-          }
-          if (isHeartbeat) {
-            Spacer(modifier = Modifier.height(4.dp))
-            HeartbeatBadge()
-          }
-        }
-        // Matches CircleGlassButton's default width so the centered title stays symmetric.
-        Spacer(modifier = Modifier.size(40.dp))
       }
 
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -237,21 +322,34 @@ fun FullScreenPlayer(
             positionMs = playbackState.positionMs,
             isLoading = playbackState.isLyricsLoading,
             fontScale = settings.lyricFontScale,
-            showTranslation = settings.showBilingualLyrics,
+            isPlaying = playbackState.isPlaying,
+            durationMs = playbackState.durationMs,
+            subtitleMode = subtitleMode,
             onSeekToLine = onSeek,
+            onActiveLineClick = { lyricsMode = false },
             modifier = Modifier.fillMaxSize(),
           )
         } else {
-          CoverMode(
-            playbackState = playbackState,
-            fontScale = settings.lyricFontScale,
-            showTranslation = settings.showBilingualLyrics,
-            onShowLyrics = { lyricsMode = true },
-            onImportLocalCover = onImportLocalCover,
-            onApplyCoverUrl = onApplyCoverUrl,
-            onResetCover = onResetCover,
-          )
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            LyricPreview(
+              playbackState = playbackState,
+              fontScale = settings.lyricFontScale,
+              showTranslation = settings.showBilingualLyrics,
+              onShowLyrics = { lyricsMode = true },
+            )
+          }
         }
+      }
+
+      if (lyricsMode && availableModes.size > 1) {
+        SubtitleModeRow(
+          subtitleMode = subtitleMode,
+          onClick = {
+            val next = (availableModes.indexOf(subtitleMode) + 1) % availableModes.size
+            subtitleMode = availableModes[next]
+          },
+        )
+        Spacer(modifier = Modifier.height(8.dp))
       }
 
       Spacer(modifier = Modifier.height(8.dp))
@@ -272,180 +370,162 @@ fun FullScreenPlayer(
 
       Spacer(modifier = Modifier.height(12.dp))
     }
-  }
-}
 
-/** Pink pill shown while Heartbeat Mode is driving the queue. */
-@Composable
-private fun HeartbeatBadge() {
-  val shape = RoundedCornerShape(percent = 50)
-  Row(
-    modifier =
-      Modifier
-        .clip(shape)
-        .background(EchoTheme.palette.favoritePink.copy(alpha = 0.18f))
-        .border(1.dp, EchoTheme.palette.favoritePink.copy(alpha = 0.55f), shape)
-        .padding(horizontal = 10.dp, vertical = 4.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    Icon(
-      imageVector = Icons.Filled.Favorite,
-      contentDescription = null,
-      tint = EchoTheme.palette.favoritePink,
-      modifier = Modifier.size(12.dp),
-    )
-    Text(
-      text = "心动模式",
-      color = EchoTheme.palette.favoritePink,
-      style = MaterialTheme.typography.labelSmall,
-      maxLines = 1,
+    ImportCoverSheet(
+      song = if (showImportSheet) song else null,
+      currentCoverUrl = coverUrl,
+      hasCustomCover = hasCustomCover,
+      onDismiss = { showImportSheet = false },
+      onImportLocal = onImportLocalCover,
+      onApplyUrl = onApplyCoverUrl,
+      onResetCover = onResetCover,
     )
   }
 }
 
 /**
- * Large rounded album art, an import-cover trigger and an auto-centered three-line lyric preview
- * (previous line dimmed, current line bright, next line dimmed) that opens the full lyrics view.
+ * Left-aligned 文A toggle sitting between the lyrics page and the player controls. It only renders
+ * when the current lyrics actually carry a translation and / or a romaji reading.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CoverMode(
+private fun SubtitleModeRow(
+  subtitleMode: LyricSubtitleMode,
+  onClick: () -> Unit,
+) {
+  val palette = EchoTheme.palette
+  val active = subtitleMode != LyricSubtitleMode.NONE
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Box(
+      modifier =
+        Modifier
+          .size(40.dp)
+          .clip(CircleShape)
+          .background(
+            if (active) palette.navActivePill else palette.glassCardFill.copy(alpha = 0.92f)
+          )
+          .border(1.dp, if (active) palette.accent else palette.glassBorder, CircleShape)
+          .clickable(onClick = onClick),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Translate,
+        contentDescription = "切换译文 / 罗马音",
+        tint = if (active) palette.accent else palette.textPrimary,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    AnimatedVisibility(
+      visible = active,
+      enter =
+        fadeIn(animationSpec = tween(200)) + slideInVertically(animationSpec = tween(220)) { it / 2 },
+      exit =
+        fadeOut(animationSpec = tween(150)) + slideOutVertically(animationSpec = tween(180)) { it / 2 },
+    ) {
+      val pill = RoundedCornerShape(percent = 50)
+      Text(
+        text = if (subtitleMode == LyricSubtitleMode.TRANSLATION) "中文" else "罗马音",
+        color = palette.textSecondary,
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+        modifier =
+          Modifier
+            .clip(pill)
+            .background(palette.glassCardFill.copy(alpha = 0.92f))
+            .border(1.dp, palette.glassBorder, pill)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+      )
+    }
+  }
+}
+
+/**
+ * Auto-centered three-line lyric preview (previous line dimmed, current line bright, next line
+ * dimmed) anchored right above the player controls. Tapping it opens the full-screen lyrics page.
+ */
+@Composable
+private fun LyricPreview(
   playbackState: PlaybackState,
   fontScale: Float,
   showTranslation: Boolean,
   onShowLyrics: () -> Unit,
-  onImportLocalCover: (Uri, Boolean) -> Unit,
-  onApplyCoverUrl: (String, Boolean) -> Unit,
-  onResetCover: (Boolean) -> Unit,
 ) {
-  val song = playbackState.currentSong ?: return
-  val customCovers = LocalCustomCovers.current
-  val coverUrl = song.effectiveCoverUrl(customCovers)
-  val hasCustomCover =
-    customCovers.containsKey(songCoverKey(song)) ||
-      (song.album.isNotBlank() && customCovers.containsKey(albumCoverKey(song.album)))
-  var showImportSheet by remember { mutableStateOf(false) }
-
   val activeIndex = activeLyricIndex(playbackState.lyrics, playbackState.positionMs)
   val previousLine = playbackState.lyrics.getOrNull(activeIndex - 1)
   val currentLine = playbackState.lyrics.getOrNull(activeIndex)
   val nextLine = playbackState.lyrics.getOrNull(activeIndex + 1)
 
   Column(
-    modifier = Modifier.fillMaxSize(),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(20.dp))
+        .clickable(onClick = onShowLyrics)
+        .padding(horizontal = 12.dp, vertical = 8.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.Center,
   ) {
-    val shape = RoundedCornerShape(28.dp)
-    Box(
-      modifier =
-        Modifier
-          .fillMaxWidth(0.82f)
-          .aspectRatio(1f)
-          .clip(shape)
-          .border(1.dp, EchoTheme.palette.glassBorder, shape)
-          .combinedClickable(
-            onClick = {},
-            onLongClick = { showImportSheet = true },
-          )
-    ) {
-      CoverImage(
-        url = coverUrl,
-        modifier = Modifier.fillMaxSize(),
-        shape = shape,
-        contentDescription = song.title,
+    if (playbackState.isLyricsLoading && playbackState.lyrics.isEmpty()) {
+      Text(
+        text = "正在加载歌词…",
+        color = EchoTheme.palette.textTertiary,
+        style = MaterialTheme.typography.bodyMedium,
       )
-      CircleGlassButton(
-        icon = Icons.Filled.AddPhotoAlternate,
-        contentDescription = "引入/更换专辑封面",
-        onClick = { showImportSheet = true },
-        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-        size = 40.dp,
-        tint = EchoTheme.palette.accent,
+    } else if (currentLine == null) {
+      Text(
+        text = "暂无歌词",
+        color = EchoTheme.palette.textTertiary,
+        style = MaterialTheme.typography.bodyMedium,
       )
-    }
-
-    Spacer(modifier = Modifier.height(20.dp))
-
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(20.dp))
-          .clickable(onClick = onShowLyrics)
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      if (playbackState.isLyricsLoading && playbackState.lyrics.isEmpty()) {
+    } else {
+      if (previousLine != null) {
         Text(
-          text = "正在加载歌词…",
-          color = EchoTheme.palette.textTertiary,
-          style = MaterialTheme.typography.bodyMedium,
-        )
-      } else if (currentLine == null) {
-        Text(
-          text = "暂无歌词",
-          color = EchoTheme.palette.textTertiary,
-          style = MaterialTheme.typography.bodyMedium,
-        )
-      } else {
-        if (previousLine != null) {
-          Text(
-            text = previousLine.text,
-            color = EchoTheme.palette.textTertiary.copy(alpha = 0.7f),
-            fontSize = 15.sp * fontScale,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Spacer(modifier = Modifier.height(8.dp))
-        }
-        Text(
-          text = currentLine.text,
-          color = EchoTheme.palette.textPrimary,
-          fontSize = 19.sp * fontScale,
-          lineHeight = 27.sp * fontScale,
-          fontWeight = FontWeight.Bold,
+          text = previousLine.text,
+          color = EchoTheme.palette.textTertiary.copy(alpha = 0.7f),
+          fontSize = 15.sp * fontScale,
           textAlign = TextAlign.Center,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        if (showTranslation && !currentLine.translation.isNullOrBlank()) {
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = currentLine.translation,
-            color = EchoTheme.palette.accent,
-            fontSize = 14.sp * fontScale,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        if (nextLine != null) {
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = nextLine.text,
-            color = EchoTheme.palette.textTertiary,
-            fontSize = 15.sp * fontScale,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+        Spacer(modifier = Modifier.height(8.dp))
+      }
+      Text(
+        text = currentLine.text,
+        color = EchoTheme.palette.textPrimary,
+        fontSize = 19.sp * fontScale,
+        lineHeight = 27.sp * fontScale,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (showTranslation && !currentLine.translation.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = currentLine.translation,
+          color = EchoTheme.palette.accent,
+          fontSize = 14.sp * fontScale,
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (nextLine != null) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = nextLine.text,
+          color = EchoTheme.palette.textTertiary,
+          fontSize = 15.sp * fontScale,
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }
-
-  ImportCoverSheet(
-    song = if (showImportSheet) song else null,
-    currentCoverUrl = coverUrl,
-    hasCustomCover = hasCustomCover,
-    onDismiss = { showImportSheet = false },
-    onImportLocal = onImportLocalCover,
-    onApplyUrl = onApplyCoverUrl,
-    onResetCover = onResetCover,
-  )
 }
 
 @Composable

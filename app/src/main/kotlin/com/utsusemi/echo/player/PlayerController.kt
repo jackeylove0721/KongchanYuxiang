@@ -393,15 +393,34 @@ class PlayerController(
     }
   }
 
+  fun canSkipNext(current: PlaybackState = state.value): Boolean =
+    current.queue.size > 1 || (current.queue.isNotEmpty() && current.playMode == PlayMode.HEARTBEAT)
+
+  fun canSkipPrevious(current: PlaybackState = state.value): Boolean = current.queue.isNotEmpty()
+
   fun skipNext() {
-    nextIndex(state.value)?.let(::playQueueIndex)
+    val current = state.value
+    if (released || !canSkipNext(current)) return
+    when {
+      current.queue.size == 1 -> {
+        // Heartbeat may still be waiting for its first recommendation.
+        startHeartbeatMode { success, _ -> if (success) playQueueIndex(1) }
+      }
+      current.playMode != PlayMode.SHUFFLE && current.currentIndex >= current.queue.lastIndex ->
+        playQueueIndex(0)
+      else -> nextIndex(current)?.let(::playQueueIndex)
+    }
   }
 
   fun skipPrevious() {
     val current = state.value
-    if (released) return
+    if (released || !canSkipPrevious(current)) return
+    if (current.queue.size == 1) {
+      seekTo(0L)
+      return
+    }
     if (current.playMode != PlayMode.SHUFFLE) {
-      playQueueIndex(current.currentIndex - 1)
+      playQueueIndex(if (current.currentIndex > 0) current.currentIndex - 1 else current.queue.lastIndex)
       return
     }
     while (shuffleHistory.isNotEmpty()) {
@@ -411,6 +430,7 @@ class PlayerController(
         return
       }
     }
+    seekTo(0L)
   }
 
   fun seekTo(positionMs: Long) {

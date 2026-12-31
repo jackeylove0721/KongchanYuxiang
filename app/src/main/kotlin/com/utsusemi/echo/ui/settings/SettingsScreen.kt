@@ -91,6 +91,7 @@ fun SettingsScreen(
   updateState: UpdateUiState = UpdateUiState.Idle,
   onCheckUpdates: () -> Unit = {},
   onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+  onToggleReceiveBetaUpdates: (Boolean) -> Unit = {},
   onSaveUpdateConfig: (String, String) -> Unit = { _, _ -> },
 ) {
   val palette = EchoTheme.palette
@@ -369,6 +370,47 @@ fun SettingsScreen(
         Switch(
           checked = settings.autoCheckUpdates,
           onCheckedChange = onToggleAutoCheckUpdates,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = palette.accent,
+              checkedTrackColor = palette.navActivePill,
+              uncheckedThumbColor = palette.textTertiary,
+              uncheckedTrackColor = palette.glassChip,
+            ),
+        )
+      }
+
+      Spacer(modifier = Modifier.height(12.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Filled.SystemUpdate,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "接收测试版更新",
+              color = palette.textPrimary,
+              style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+              text = "开启后可提前接收 Beta 测试版推送（可能存在不稳定情况）",
+              color = palette.textTertiary,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+        }
+        Switch(
+          checked = settings.receiveBetaUpdates,
+          onCheckedChange = onToggleReceiveBetaUpdates,
           colors =
             SwitchDefaults.colors(
               checkedThumbColor = palette.accent,

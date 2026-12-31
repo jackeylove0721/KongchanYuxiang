@@ -105,6 +105,7 @@ data class AppSettings(
   val updateMirrorPrefix: String = "",
   val autoCheckUpdates: Boolean = true,
   val ignoredUpdateTag: String = "",
+  val receiveBetaUpdates: Boolean = false,
 )
 
 data class AppReleaseInfo(
@@ -116,6 +117,7 @@ data class AppReleaseInfo(
   val apkName: String = "",
   val apkSizeBytes: Long = 0L,
   val publishedAt: String = "",
+  val isPrerelease: Boolean = false,
 )
 
 enum class PlayMode {
@@ -125,10 +127,18 @@ enum class PlayMode {
   HEARTBEAT,
 }
 
+data class LyricWord(
+  val startMs: Long,
+  val durationMs: Long,
+  val text: String,
+)
+
 data class LyricLine(
   val timeMs: Long,
   val text: String,
   val translation: String? = null,
+  val romaji: String? = null,
+  val words: List<LyricWord> = emptyList(),
 )
 
 data class HomeFeed(

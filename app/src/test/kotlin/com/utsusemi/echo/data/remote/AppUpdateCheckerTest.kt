@@ -19,6 +19,25 @@ class AppUpdateCheckerTest {
   }
 
   @Test
+  fun newerCoreWinsAndStableBeatsItsOwnBeta() {
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.5-beta", "v1.0.6-beta"))
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta", "v1.0.6"))
+    assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0.6", "v1.0.6-beta"))
+    assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta", "v1.0.5"))
+    assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0.6+build-1", "v1.0.6"))
+  }
+
+  @Test
+  fun comparesPrereleaseIdentifiersNumericallyAndLexically() {
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta.1", "v1.0.6-beta.2"))
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta.2", "v1.0.6-beta.10"))
+    assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta.10", "v1.0.6-beta.2"))
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta", "v1.0.6-beta.1"))
+    assertTrue(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta.2", "v1.0.6-rc.1"))
+    assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0.6-beta.2", "v1.0.6-beta.2+build.4"))
+  }
+
+  @Test
   fun isRemoteVersionNewerReturnsFalseForInvalidOrBlankTags() {
     assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0", ""))
     assertFalse(AppUpdateChecker.isRemoteVersionNewer("1.0", "   "))
@@ -85,6 +104,55 @@ class AppUpdateCheckerTest {
       prefixed,
       AppUpdateChecker.applyMirrorPrefix(prefixed, "https://mirror.example.com/"),
     )
+  }
+
+  @Test
+  fun readsPrereleaseFlagFromGithubInsteadOfInferringItFromTag() {
+    val info = AppUpdateChecker.parseGithubReleaseJson("""{"tag_name":"v1.0.6","prerelease":true}""")
+    assertTrue(requireNotNull(info).isPrerelease)
+    assertFalse(requireNotNull(AppUpdateChecker.parseGithubReleaseJson("""{"tag_name":"beta"}""")).isPrerelease)
+  }
+
+  @Test
+  fun releaseListSkipsDraftsAndRespectsChannelInApiOrder() {
+    val releases = """
+      [
+        {"tag_name":"draft","draft":true,"assets":[{"name":"draft.apk","browser_download_url":"draft"}]},
+        {"tag_name":"v1.0.6-beta","prerelease":true,"assets":[{"name":"beta.apk","browser_download_url":"beta"}]},
+        {"tag_name":"v1.0.5","prerelease":false,"assets":[{"name":"app.apk","browser_download_url":"stable"}]}
+      ]
+    """.trimIndent()
+    val beta = requireNotNull(AppUpdateChecker.parseLatestReleaseFromListJson(releases, includePrerelease = true))
+    val stable = requireNotNull(AppUpdateChecker.parseLatestReleaseFromListJson(releases, includePrerelease = false))
+    assertEquals("v1.0.6-beta", beta.tagName)
+    assertTrue(beta.isPrerelease)
+    assertEquals("v1.0.5", stable.tagName)
+    assertFalse(stable.isPrerelease)
+  }
+
+  @Test
+  fun releaseListPrefersFirstDownloadableApkOverMissingOrBlankUrls() {
+    val releases = """
+      [
+        {"tag_name":"v4","assets":[{"name":"app.apk.sha256","browser_download_url":"checksum"}]},
+        {"tag_name":"v3","assets":[{"name":"app.apk","browser_download_url":" "}]},
+        {"tag_name":"v2","assets":[{"name":"missing.apk"},{"name":"app.APK","browser_download_url":"url2"}]},
+        {"tag_name":"v1","assets":[{"name":"app.apk","browser_download_url":"url1"}]}
+      ]
+    """.trimIndent()
+    val info = requireNotNull(AppUpdateChecker.parseLatestReleaseFromListJson(releases, includePrerelease = true))
+    assertEquals("v2", info.tagName)
+    assertEquals("url2", info.apkDownloadUrl)
+  }
+
+  @Test
+  fun releaseListFallsBackToFirstValidEntryOrNull() {
+    val releases = """[null,{},{"tag_name":" "},{"tag_name":"v2"},{"tag_name":"v1"}]"""
+    assertEquals("v2", AppUpdateChecker.parseLatestReleaseFromListJson(releases, false)?.tagName)
+    assertNull(AppUpdateChecker.parseLatestReleaseFromListJson("""[{"tag_name":"v2","prerelease":true}]""", false))
+    assertNull(AppUpdateChecker.parseLatestReleaseFromListJson("""[{"tag_name":"v2","draft":true}]""", true))
+    assertNull(AppUpdateChecker.parseLatestReleaseFromListJson("{}", true))
+    assertNull(AppUpdateChecker.parseLatestReleaseFromListJson("[", true))
   }
 
   @Test

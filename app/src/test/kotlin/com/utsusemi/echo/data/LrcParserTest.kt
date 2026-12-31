@@ -1,6 +1,7 @@
 package com.utsusemi.echo.data
 
 import com.utsusemi.echo.model.LyricLine
+import com.utsusemi.echo.model.LyricWord
 import com.utsusemi.echo.ui.player.activeLyricIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -121,6 +122,56 @@ class LrcParserTest {
 
     val withBlankTranslation = LrcParser.parse("[00:10.00]Only main", "[00:10.00]   ")
     assertNull(withBlankTranslation[0].translation)
+  }
+
+  @Test
+  fun mergesNearestNonBlankRomajiIndependentlyOfTranslation() {
+    val lines = LrcParser.parse(
+      lrcText = "[00:01.000]夢\n[00:02.000]空\n[00:03.000]雨",
+      tlyricText = "[00:01.100]梦",
+      romalrcText = "[00:01.200]other\n[00:01.000]  \n[00:00.851]yu me\n[00:02.350]so ra\n[00:03.351]a me",
+    )
+
+    assertEquals("梦", lines[0].translation)
+    assertEquals("yu me", lines[0].romaji)
+    assertEquals("so ra", lines[1].romaji)
+    assertNull(lines[1].translation)
+    assertNull(lines[2].romaji)
+  }
+
+  @Test
+  fun attachesAbsoluteYrcWordTimesWithoutReplacingMainTextOrTime() {
+    val lines = LrcParser.parse(
+      lrcText = "[00:01.000]Hello world!\n[00:02.000]Other",
+      yrcText = "[1050,800](1050,300,0)Hello (1350,500,0)world\n[2400,100](2400,100,0)Far",
+    )
+
+    assertEquals(1_000L, lines[0].timeMs)
+    assertEquals("Hello world!", lines[0].text)
+    assertEquals(listOf(LyricWord(1050, 300, "Hello "), LyricWord(1350, 500, "world")), lines[0].words)
+    assertTrue(lines[1].words.isEmpty())
+  }
+
+  @Test
+  fun usesSortedYrcWhenLrcIsBlankAndSkipsMetadataAndMalformedLines() {
+    val lines = LrcParser.parse(
+      lrcText = " ",
+      tlyricText = "[00:01.080]天空",
+      romalrcText = "[00:01.000]so ra",
+      yrcText = """
+        {"t":0,"c":[{"tx":"Credits"}]}
+        [2200,300](2200,300,0)雨
+        [1000,500](1000,200,0)そ(1200,300,0)ら
+        [1500,300]no timing
+        [1900,200](9999999999999999999999,200,0)bad
+      """.trimIndent(),
+    )
+
+    assertEquals(listOf(1000L, 2200L), lines.map { it.timeMs })
+    assertEquals("そら", lines[0].text)
+    assertEquals("天空", lines[0].translation)
+    assertEquals("so ra", lines[0].romaji)
+    assertEquals(LyricWord(1200, 300, "ら"), lines[0].words.last())
   }
 
   @Test

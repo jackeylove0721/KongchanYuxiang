@@ -441,7 +441,10 @@ class SettingsViewModel(
     updateCheckJob = viewModelScope.launch {
       _updateState.value = repositoryResult {
         val currentSettings = repository.settings.first()
-        val release = updateChecker.fetchLatestRelease(currentSettings.updateRepo).getOrThrow()
+        val release = updateChecker.fetchLatestRelease(
+          currentSettings.updateRepo,
+          includePrerelease = currentSettings.receiveBetaUpdates,
+        ).getOrThrow()
         when {
           !AppUpdateChecker.isRemoteVersionNewer(currentVersionName, release.tagName) ->
             if (silent) UpdateUiState.Idle else UpdateUiState.UpToDate(currentVersionName)
@@ -515,6 +518,9 @@ class SettingsViewModel(
 
   fun setAutoCheckUpdates(enabled: Boolean) =
     writeToStore { repository.updateSettings { it.copy(autoCheckUpdates = enabled) } }
+
+  fun setReceiveBetaUpdates(enabled: Boolean) =
+    writeToStore { repository.updateSettings { it.copy(receiveBetaUpdates = enabled, ignoredUpdateTag = "") } }
 
   fun setUpdateConfig(repo: String, mirrorPrefix: String) {
     val normalized = AppUpdateChecker.normalizeRepoSlug(repo).ifBlank { "jackeylove0721/KongchanYuxiang" }

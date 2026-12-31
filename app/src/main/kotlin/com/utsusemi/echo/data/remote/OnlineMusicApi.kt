@@ -887,12 +887,14 @@ class OnlineMusicApi(
     if (song.source != "itunes") {
       val lines = withNetworkFallback(emptyList()) {
         val root = getJson(
-          "https://music.163.com/api/song/lyric?id=${song.id}&lv=1&kv=1&tv=-1",
+          "https://music.163.com/api/song/lyric?id=${song.id}&lv=1&kv=1&tv=-1&rv=1&yv=1",
           neteaseHeadersWith(neteaseCookie),
         ).jsonObjectOrNull
         val lrc = root?.get("lrc").jsonObjectOrNull?.stringOrEmpty("lyric")
         val tlyric = root?.get("tlyric").jsonObjectOrNull?.stringOrEmpty("lyric")
-        LrcParser.parse(lrc, tlyric)
+        val romalrc = root?.get("romalrc").jsonObjectOrNull?.stringOrEmpty("lyric")
+        val yrc = root?.get("yrc").jsonObjectOrNull?.stringOrEmpty("lyric")
+        LrcParser.parse(lrc, tlyric, romalrc, yrc)
       }
       if (lines.isNotEmpty()) return lines
     }
