@@ -20,6 +20,7 @@ import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.HomeFeed
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.PlaybackSourcePriority
 import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.UserPlaylist
@@ -580,6 +581,9 @@ class SettingsViewModel(
 
   fun setAudioSourceMode(mode: AudioSourceMode) =
     writeToStore { repository.updateSettings { it.copy(audioSourceMode = mode) } }
+
+  fun setPlaybackSourcePriority(priority: PlaybackSourcePriority) =
+    writeToStore { repository.updateSettings { it.copy(playbackSourcePriority = priority) } }
 
   fun setShowBilingualLyrics(show: Boolean) =
     writeToStore { repository.updateSettings { it.copy(showBilingualLyrics = show) } }

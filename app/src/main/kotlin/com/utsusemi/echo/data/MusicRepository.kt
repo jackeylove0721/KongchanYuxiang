@@ -22,6 +22,7 @@ import com.utsusemi.echo.model.LyricLine
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.NetEaseQrStatus
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.PlaybackSourcePriority
 import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.SongMvInfo
@@ -52,13 +53,82 @@ internal fun mergeUnifiedSearchResults(
   primary: List<Song>,
   audius: List<Song>,
   archive: List<Song>,
+  query: String = "",
 ): List<Song> {
-  val ordered = if (primary.all { it.source == "itunes" }) {
-    audius + archive + primary
-  } else {
-    primary + audius + archive
+  val relevant = if (query.isBlank()) audius else rankAudiusResults(audius, query)
+  return (relevant + archive + primary).distinctBy { it.source to it.id }
+}
+
+// Common artist and title variants. Fold only for matching, never for display.
+private val simplifiedChars = mapOf(
+  '倫' to '伦', '髮' to '发', '愛' to '爱', '戰' to '战', '殤' to '殇', '蘭' to '兰',
+  '鐵' to '铁', '廢' to '废', '國' to '国', '樂' to '乐', '語' to '语', '華' to '华',
+  '陳' to '陈', '張' to '张', '劉' to '刘', '鄧' to '邓', '黃' to '黄', '許' to '许',
+  '孫' to '孙', '鄭' to '郑', '蘇' to '苏', '謝' to '谢', '楊' to '杨', '趙' to '赵',
+  '葉' to '叶', '盧' to '卢', '蕭' to '萧', '歐' to '欧', '陽' to '阳', '韋' to '韦',
+  '馬' to '马', '馮' to '冯', '龍' to '龙', '鳳' to '凤', '夢' to '梦', '風' to '风',
+  '雲' to '云', '無' to '无', '時' to '时', '間' to '间', '東' to '东', '為' to '为',
+  '與' to '与', '這' to '这', '說' to '说', '來' to '来', '會' to '会', '對' to '对',
+  '開' to '开', '關' to '关', '聽' to '听', '見' to '见', '點' to '点', '經' to '经',
+  '頭' to '头', '書' to '书', '畫' to '画', '聲' to '声', '響' to '响', '飛' to '飞',
+  '紅' to '红', '藍' to '蓝', '綠' to '绿', '遠' to '远', '長' to '长', '誰' to '谁',
+  '讓' to '让', '給' to '给', '從' to '从', '進' to '进', '過' to '过', '還' to '还',
+  '裏' to '里', '裡' to '里', '邊' to '边', '動' to '动', '靜' to '静', '歡' to '欢',
+  '傷' to '伤', '淚' to '泪', '寫' to '写', '詩' to '诗', '詞' to '词', '調' to '调',
+  '彈' to '弹', '舊' to '旧', '歲' to '岁', '櫻' to '樱', '陰' to '阴', '島' to '岛',
+  '橋' to '桥', '車' to '车', '門' to '门', '燈' to '灯', '煙' to '烟', '記' to '记',
+  '憶' to '忆', '戀' to '恋', '緣' to '缘', '願' to '愿', '別' to '别', '離' to '离',
+  '歸' to '归', '護' to '护', '問' to '问', '嘆' to '叹', '話' to '话', '節' to '节',
+  '鐘' to '钟', '鈴' to '铃', '鳥' to '鸟', '蟬' to '蝉', '魚' to '鱼', '鯨' to '鲸',
+  '貓' to '猫', '鶴' to '鹤', '發' to '发', '傑' to '杰', '臺' to '台', '灣' to '湾',
+  '劍' to '剑', '體' to '体', '達' to '达', '學' to '学', '處' to '处', '區' to '区',
+  '後' to '后', '萬' to '万', '雙' to '双', '隻' to '只', '簡' to '简', '單' to '单',
+  '氣' to '气', '園' to '园', '親' to '亲', '寶' to '宝',
+)
+
+private fun String.normalizedForSearch(): String = buildString {
+  for (char in this@normalizedForSearch.lowercase()) {
+    if (char.isLetterOrDigit()) append(simplifiedChars[char] ?: char)
   }
-  return ordered.distinctBy { it.source to it.id }
+}
+
+private fun Char.isCjk(): Boolean = when (Character.UnicodeScript.of(code)) {
+  Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA,
+  Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL -> true
+  else -> false
+}
+
+private val searchToken = Regex("[\\p{L}\\p{N}]+")
+
+private fun rankAudiusResults(songs: List<Song>, query: String): List<Song> {
+  val normalized = query.normalizedForSearch()
+  if (normalized.isEmpty()) return songs
+  val cjk = normalized.filter { it.isCjk() }
+  val distinctCjk = cjk.toSet()
+  val words = searchToken.findAll(query).map { it.value.normalizedForSearch() }.toList()
+  val tokens = words.filter { it.length >= 2 }.ifEmpty { words }
+
+  fun score(song: Song): Int {
+    val title = song.title.normalizedForSearch()
+    val artist = song.artist.normalizedForSearch()
+    if (normalized in title || normalized in artist) return 3
+    val searchable = title + artist
+    if (cjk.length >= 2) {
+      return if (distinctCjk.all { it in searchable }) 2 else 0
+    }
+    val withAlbum = searchable + song.album.normalizedForSearch()
+    val matches = tokens.count { it in withAlbum }
+    return when {
+      matches == tokens.size -> 2
+      matches * 10 >= tokens.size * 7 -> 1
+      else -> 0
+    }
+  }
+
+  return songs.map { it to score(it) }
+    .filter { it.second > 0 }
+    .sortedByDescending { it.second }
+    .map { it.first }
 }
 
 internal fun blendHeartbeatQueue(
@@ -103,6 +173,64 @@ internal fun blendHeartbeatQueue(
   return queue
 }
 
+internal class PlaybackUrlResolver(
+  private val api: OnlineMusicApi,
+  private val openSourcesApi: OpenMusicSourcesApi,
+  private val lxScriptEngine: LxScriptEngine?,
+  private val downloadedUrl: suspend (Song) -> String?,
+  private val notifyRadioClick: (String) -> Unit,
+  private val currentSettings: suspend () -> AppSettings,
+  private val currentCustomSources: suspend () -> List<CustomAudioSource>,
+  private val currentCookie: suspend () -> String,
+) {
+  suspend fun resolve(song: Song, mode: AudioSourceMode? = null): String? {
+    if (song.isLocalFile()) return song.audioUrl?.takeIf { it.isNotBlank() }
+    downloadedUrl(song)?.let { return it }
+    if (song.source == "radio") {
+      notifyRadioClick(song.id)
+      return song.audioUrl
+    }
+
+    val settings = currentSettings()
+    val priority = settings.playbackSourcePriority
+    val effectiveMode = mode ?: settings.audioSourceMode
+    val enabledSources = currentCustomSources().filter { it.enabled }
+    val cookie = currentCookie()
+
+    suspend fun custom(): String? =
+      if (enabledSources.isEmpty()) null else resolveViaCustomSources(song, enabledSources)
+
+    suspend fun resolveByPriority(builtIn: suspend () -> String?): String? = when (priority) {
+      PlaybackSourcePriority.OFFICIAL_FIRST -> builtIn() ?: custom()
+      PlaybackSourcePriority.CUSTOM_FIRST -> custom() ?: builtIn()
+      PlaybackSourcePriority.OFFICIAL_ONLY -> builtIn()
+    }
+
+    return when (song.source) {
+      "audius" -> resolveByPriority { openSourcesApi.resolveAudiusStreamUrl(song.id) }
+      "archive" -> resolveByPriority { openSourcesApi.resolveArchiveStreamUrl(song.id) }
+      "itunes" -> resolveByPriority { song.audioUrl?.takeIf { it.isNotBlank() } }
+      else -> resolveByPriority {
+        // The repository owns custom routing. Defer previews until both full-stream paths miss.
+        api.resolveAudioUrl(song, effectiveMode, emptyList(), cookie, allowItunesFallback = false, accountFirst = true)
+      } ?: api.resolveItunesFallback(song)
+    }
+  }
+
+  private suspend fun resolveViaCustomSources(song: Song, sources: List<CustomAudioSource>): String? {
+    for (source in sources) {
+      val url = when (source.sourceType) {
+        CustomSourceType.LX_JS_SCRIPT ->
+          lxScriptEngine?.resolveMusicUrl(source, song, source.quality.ifBlank { "320k" })?.getOrNull()
+        CustomSourceType.HTTP_TEMPLATE ->
+          withNetworkFallback(null) { api.resolveCustomSourceUrl(source, song) }
+      }
+      if (!url.isNullOrBlank()) return url
+    }
+    return null
+  }
+}
+
 class MusicRepository(
   private val api: OnlineMusicApi = OnlineMusicApi(),
   private val store: UserMusicStore,
@@ -113,6 +241,14 @@ class MusicRepository(
 ) {
 
   private val radioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val playbackResolver = PlaybackUrlResolver(
+    api, openSourcesApi, lxScriptEngine,
+    downloadedUrl = { song -> downloadManager?.findLocalFilePath(song)?.let { Uri.fromFile(File(it)).toString() } },
+    notifyRadioClick = { id -> radioScope.launch { openSourcesApi.notifyRadioClick(id) } },
+    currentSettings = store::currentSettings,
+    currentCustomSources = store::currentCustomSources,
+    currentCookie = { store.currentNetEaseAccount().cookie },
+  )
   private var cachedHomeFeed: HomeFeed? = null
   private var cachedToplists: List<OnlinePlaylist>? = null
   private val playlistDetailCache = ConcurrentHashMap<String, Pair<OnlinePlaylist, List<Song>>>()
@@ -185,11 +321,11 @@ class MusicRepository(
         val primary = async {
           withNetworkFallback(emptyList()) { api.searchSongs(trimmed, neteaseCookie = store.currentNetEaseAccount().cookie) }
         }
-        val audius = async { withNetworkFallback(emptyList()) { openSourcesApi.searchAudius(trimmed, limit = 12) } }
+        val audius = async { withNetworkFallback(emptyList()) { openSourcesApi.searchAudius(trimmed, limit = 20) } }
         val archive = async {
           withNetworkFallback(emptyList()) { openSourcesApi.searchArchiveInstrumental(trimmed, limit = 8) }
         }
-        mergeUnifiedSearchResults(primary.await(), audius.await(), archive.await())
+        mergeUnifiedSearchResults(primary.await(), audius.await(), archive.await(), query = trimmed)
       }
     }
   }
@@ -217,50 +353,8 @@ class MusicRepository(
     return api.fetchMvInfo(mvId, song.title, song.artist, song.coverUrl, cookie)
   }
 
-  suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? {
-    if (song.isLocalFile()) return song.audioUrl?.takeIf { it.isNotBlank() }
-    downloadManager?.findLocalFilePath(song)?.let { return Uri.fromFile(File(it)).toString() }
-    when (song.source) {
-      "audius" -> return openSourcesApi.resolveAudiusStreamUrl(song.id)
-      "archive" -> return openSourcesApi.resolveArchiveStreamUrl(song.id)
-      "radio" -> {
-        radioScope.launch { openSourcesApi.notifyRadioClick(song.id) }
-        return song.audioUrl
-      }
-    }
-    if (song.audioUrl != null && song.source == "itunes") return song.audioUrl
-    val effectiveMode = mode ?: store.currentSettings().audioSourceMode
-    val customSources = store.currentCustomSources()
-    val enabledSources = customSources.filter { it.enabled }
-    val cookie = store.currentNetEaseAccount().cookie
-
-    // Hidden routing: any enabled custom source wins over the legacy mode, so an
-    // imported source keeps working even when the mode is still METING_PRIMARY.
-    if (enabledSources.isNotEmpty()) {
-      val customUrl = resolveViaCustomSources(song, enabledSources)
-      if (!customUrl.isNullOrBlank()) return customUrl
-    }
-
-    if (cookie.isNotBlank()) {
-      val accountUrl = withNetworkFallback(null) { api.resolveNetEaseEnhanceUrl(song.id, cookie) }
-      if (!accountUrl.isNullOrBlank()) return accountUrl
-    }
-
-    return api.resolveAudioUrl(song, effectiveMode, customSources, cookie)
-  }
-
-  private suspend fun resolveViaCustomSources(song: Song, sources: List<CustomAudioSource>): String? {
-    for (source in sources) {
-      val url = when (source.sourceType) {
-        CustomSourceType.LX_JS_SCRIPT ->
-          lxScriptEngine?.resolveMusicUrl(source, song, source.quality.ifBlank { "320k" })?.getOrNull()
-        CustomSourceType.HTTP_TEMPLATE ->
-          withNetworkFallback(null) { api.resolveCustomSourceUrl(source, song) }
-      }
-      if (!url.isNullOrBlank()) return url
-    }
-    return null
-  }
+  suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? =
+    playbackResolver.resolve(song, mode)
 
   suspend fun fetchLyrics(song: Song, forceRefresh: Boolean = false): List<LyricLine> {
     downloadManager?.findOfflineLyrics(song)?.takeIf { it.isNotEmpty() }?.let { return it }

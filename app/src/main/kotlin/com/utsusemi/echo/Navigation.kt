@@ -389,6 +389,7 @@ fun MainNavigation(
                           settingsViewModel.setUpdateConfig(repo, mirror)
                           notify("已保存更新源设置")
                         },
+                        onSelectPlaybackSourcePriority = settingsViewModel::setPlaybackSourcePriority,
                       )
                   }
                 }

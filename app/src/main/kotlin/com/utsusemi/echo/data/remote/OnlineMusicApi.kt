@@ -469,16 +469,24 @@ class OnlineMusicApi(
     mode: AudioSourceMode,
     customSources: List<CustomAudioSource> = emptyList(),
     neteaseCookie: String? = null,
+    allowItunesFallback: Boolean = true,
+    accountFirst: Boolean = false,
   ): String? {
     if (song.audioUrl != null && song.source == "itunes") return song.audioUrl
 
+    // Playback prefers the signed-in account even in modes that omit it.
+    // Connectivity checks retain their original mode-specific order.
+    if (accountFirst) resolveViaNeteaseAccount(song, neteaseCookie)?.let { return it }
     for (step in resolveOrder(mode)) {
+      if (customSources.isEmpty() && step == ResolveStep.CUSTOM_SOURCE) continue
+      if (accountFirst && step == ResolveStep.NETEASE_ACCOUNT) continue
+      if (!allowItunesFallback && step == ResolveStep.ITUNES_FALLBACK) continue
       val url = when (step) {
         ResolveStep.CUSTOM_SOURCE -> resolveViaCustomSources(song, customSources)
         ResolveStep.NETEASE_ACCOUNT -> resolveViaNeteaseAccount(song, neteaseCookie)
         ResolveStep.METING_PRIMARY -> withNetworkFallback(null) { resolveViaMeting(song) }
         ResolveStep.NETEASE_OUTER -> withNetworkFallback(null) { resolveViaOuter(song) }
-        ResolveStep.ITUNES_FALLBACK -> withNetworkFallback(null) { resolveViaItunes(song) }
+        ResolveStep.ITUNES_FALLBACK -> resolveItunesFallback(song)
       }
       if (!url.isNullOrBlank()) return url
     }
@@ -565,9 +573,9 @@ class OnlineMusicApi(
     return if (allow404InPath) !finalUrl.contains("/404") else !finalUrl.substringBefore('?').endsWith("/404")
   }
 
-  private suspend fun resolveViaItunes(song: Song): String? {
+  internal suspend fun resolveItunesFallback(song: Song): String? = withNetworkFallback(null) {
     val results = searchItunes("${song.title} ${song.artist}", limit = 1)
-    return results.firstOrNull()?.audioUrl
+    results.firstOrNull()?.audioUrl?.takeIf { it.isNotBlank() }
   }
 
   // ---------- netease account ----------

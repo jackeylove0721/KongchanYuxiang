@@ -165,6 +165,21 @@ class MusicModelsTest {
   }
 
   @Test
+  fun legacySettingsDefaultToOfficialFirstRegardlessOfAudioSourceMode() {
+    val settings = json.decodeFromString<AppSettings>("""{"audioSourceMode":"CUSTOM_FIRST"}""")
+    assertEquals(AudioSourceMode.CUSTOM_FIRST, settings.audioSourceMode)
+    assertEquals(PlaybackSourcePriority.OFFICIAL_FIRST, settings.playbackSourcePriority)
+  }
+
+  @Test
+  fun playbackSourcePrioritiesRoundTripInSettings() {
+    PlaybackSourcePriority.entries.forEach { priority ->
+      val settings = AppSettings(playbackSourcePriority = priority)
+      assertEquals(settings, json.decodeFromString<AppSettings>(json.encodeToString(settings)))
+    }
+  }
+
+  @Test
   fun appSettingsDynamicColorDefaultsToTrue() {
     assertTrue(AppSettings().dynamicColorEnabled)
 

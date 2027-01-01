@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Image
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.NetEaseAccount
+import com.utsusemi.echo.model.PlaybackSourcePriority
 import com.utsusemi.echo.player.FluidCloudLyricHelper
 import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.UpdateUiState
@@ -94,6 +96,7 @@ fun SettingsScreen(
   onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
   onToggleReceiveBetaUpdates: (Boolean) -> Unit = {},
   onSaveUpdateConfig: (String, String) -> Unit = { _, _ -> },
+  onSelectPlaybackSourcePriority: (PlaybackSourcePriority) -> Unit = {},
 ) {
   val palette = EchoTheme.palette
   var showUpdateConfigDialog by remember { mutableStateOf(false) }
@@ -157,6 +160,35 @@ fun SettingsScreen(
         subtitle = "导入 / 添加 / 测试自定义音源",
         onClick = onOpenCustomSources,
       )
+
+      Spacer(modifier = Modifier.height(12.dp))
+
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+          text = "播放音源优先级",
+          color = palette.textPrimary,
+          style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+          text = "本地与已下载歌曲始终最优先离线播放",
+          color = palette.textTertiary,
+          style = MaterialTheme.typography.bodySmall,
+        )
+      }
+
+      Spacer(modifier = Modifier.height(8.dp))
+
+      playbackPriorityOptions.forEachIndexed { index, option ->
+        if (index > 0) {
+          Spacer(modifier = Modifier.height(8.dp))
+        }
+        PlaybackPriorityOptionRow(
+          title = option.title,
+          subtitle = option.subtitle,
+          selected = settings.playbackSourcePriority == option.priority,
+          onClick = { onSelectPlaybackSourcePriority(option.priority) },
+        )
+      }
     }
 
     Spacer(modifier = Modifier.height(14.dp))
@@ -555,6 +587,85 @@ private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> 
   }
 }
 
+/** One selectable row of the playback source priority selector. */
+private data class PlaybackPriorityOption(
+  val priority: PlaybackSourcePriority,
+  val title: String,
+  val subtitle: String,
+)
+
+/** Display order of the playback source priority selector. */
+private val playbackPriorityOptions: List<PlaybackPriorityOption> =
+  listOf(
+    PlaybackPriorityOption(
+      priority = PlaybackSourcePriority.OFFICIAL_FIRST,
+      title = "官方与开放源优先",
+      subtitle = "网易云与内置开放源优先，无法播放时自动回退自定义音源",
+    ),
+    PlaybackPriorityOption(
+      priority = PlaybackSourcePriority.CUSTOM_FIRST,
+      title = "自定义音源优先",
+      subtitle = "优先使用已启用的自定义音源，失败时回退官方与开放源",
+    ),
+    PlaybackPriorityOption(
+      priority = PlaybackSourcePriority.OFFICIAL_ONLY,
+      title = "仅使用官方与开放源",
+      subtitle = "暂时跳过自定义音源，仅使用网易云与内置开放源",
+    ),
+  )
+
+@Composable
+private fun PlaybackPriorityOptionRow(
+  title: String,
+  subtitle: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  val palette = EchoTheme.palette
+  val shape = RoundedCornerShape(18.dp)
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.glassCardFill)
+        .border(
+          width = if (selected) 1.5.dp else 1.dp,
+          color = if (selected) palette.accent else palette.glassBorder,
+          shape = shape,
+        )
+        .clickable(onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        color = palette.textPrimary,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Text(
+        text = subtitle,
+        color = if (selected) palette.textSecondary else palette.textTertiary,
+        style = MaterialTheme.typography.bodySmall,
+      )
+    }
+    Spacer(modifier = Modifier.width(12.dp))
+    if (selected) {
+      Icon(
+        imageVector = Icons.Filled.CheckCircle,
+        contentDescription = "已选择",
+        tint = palette.accent,
+        modifier = Modifier.size(20.dp),
+      )
+    } else {
+      Box(modifier = Modifier.size(20.dp).clip(CircleShape).border(1.5.dp, palette.textTertiary, CircleShape))
+    }
+  }
+}
+
 @Composable
 private fun ActionRow(
   icon: ImageVector,
@@ -609,6 +720,7 @@ fun SettingsScreenPreview() {
         onToggleLyricIsland = {},
         customCoverCount = 3,
         onClearCustomCovers = {},
+        onSelectPlaybackSourcePriority = {},
       )
     }
   }

@@ -235,7 +235,6 @@ private fun categoryLabel(category: SearchCategory): String =
     SearchCategory.ALL -> "综合"
     SearchCategory.INSTRUMENTAL -> "纯音乐"
     SearchCategory.RADIO -> "音乐电台"
-    else -> "综合"
   }
 
 @Composable

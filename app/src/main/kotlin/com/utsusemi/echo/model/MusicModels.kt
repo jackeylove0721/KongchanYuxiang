@@ -137,6 +137,13 @@ enum class AudioSourceMode {
 }
 
 @Serializable
+enum class PlaybackSourcePriority {
+  OFFICIAL_FIRST,
+  CUSTOM_FIRST,
+  OFFICIAL_ONLY,
+}
+
+@Serializable
 data class AppSettings(
   val audioSourceMode: AudioSourceMode = AudioSourceMode.METING_PRIMARY,
   val showBilingualLyrics: Boolean = true,
@@ -149,6 +156,7 @@ data class AppSettings(
   val autoCheckUpdates: Boolean = true,
   val ignoredUpdateTag: String = "",
   val receiveBetaUpdates: Boolean = false,
+  val playbackSourcePriority: PlaybackSourcePriority = PlaybackSourcePriority.OFFICIAL_FIRST,
 )
 
 data class AppReleaseInfo(

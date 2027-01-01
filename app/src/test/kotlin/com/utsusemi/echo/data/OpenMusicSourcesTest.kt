@@ -147,17 +147,73 @@ class OpenMusicSourcesTest {
     assertEquals(listOf("shared", "CN", "JP"), api.fetchCuratedMusicRadios().map { it.id })
   }
 
-  @Test fun audiusAlwaysPrecedesArchiveAndBothOutrankPreviewOnlyResults() {
+  @Test fun emptyQueryOrdersSourcesAndDeduplicatesOnlyWithinEachSource() {
     val full = song("netease")
     val preview = song("itunes")
     val audius = song("audius")
     val archive = song("archive")
     fun merge(vararg primary: Song) =
       mergeUnifiedSearchResults(primary.toList(), listOf(audius, audius.copy(title = "duplicate")), listOf(archive))
-    assertEquals(listOf(full, audius, archive), merge(full, full))
+    assertEquals(listOf(audius, archive, full), merge(full, full))
     assertEquals(listOf(audius, archive), merge())
     assertEquals(listOf(audius, archive, preview), merge(preview))
-    assertEquals(listOf(full, preview, audius, archive), merge(full, preview))
+    assertEquals(listOf(audius, archive, full, preview), merge(full, preview))
+  }
+
+  @Test fun cjkSearchDropsSingleCharacterNoiseAndRanksBothScriptsBeforeOtherSources() {
+    val simplified = song("audius").copy(title = "周杰伦-七里香")
+    val traditional = simplified.copy(id = "2", title = "髮如雪 Hair Like Snow", artist = "周杰倫 Jay Chou")
+    val scattered = simplified.copy(id = "3", title = "倫與杰", artist = "周")
+    val noise = simplified.copy(id = "4", title = "栃税協の歌（60周年記念ソング）")
+    val partial = simplified.copy(id = "5", title = "我们是神的杰作 2025", album = "周杰伦")
+    val primary = (1..30).map { song("netease").copy(id = it.toString()) }
+    val archive = song("archive")
+    val candidates = listOf(noise, scattered, simplified, partial, traditional, simplified)
+    for (query in listOf("周杰伦", "周・傑 倫")) {
+      assertEquals(
+        listOf(simplified, traditional, scattered, archive) + primary,
+        mergeUnifiedSearchResults(primary, candidates, listOf(archive), query),
+      )
+    }
+    assertEquals(listOf(traditional), mergeUnifiedSearchResults(emptyList(), candidates, emptyList(), "发如雪"))
+  }
+
+  @Test fun latinSearchRanksPhrasesAboveSplitTokensAndRejectsSingleTokenNoise() {
+    val split = song("audius").copy(title = "Chou live", album = "Jay")
+    val exact = split.copy(id = "2", title = "JAY–Chou")
+    val artist = split.copy(id = "3", title = "Track", artist = "Jay Chou")
+    val partial = split.copy(id = "4", title = "Jay only")
+    val unrelated = song("audius").copy(id = "5")
+    val candidates = listOf(split, partial, exact, unrelated, artist)
+    assertEquals(
+      listOf(exact, artist, split),
+      mergeUnifiedSearchResults(emptyList(), candidates, emptyList(), "Jay Chou"),
+    )
+    assertEquals(
+      listOf(split, exact, artist),
+      mergeUnifiedSearchResults(emptyList(), candidates, emptyList(), "chou"),
+    )
+    assertEquals(candidates, mergeUnifiedSearchResults(emptyList(), candidates, emptyList(), "  "))
+  }
+
+  @Test fun latinSearchRequiresSeventyPercentAndRanksCompleteMatchesFirst() {
+    val partial = song("audius").copy(title = "lofi piano live")
+    val complete = partial.copy(id = "2", album = "studio")
+    val rejected = partial.copy(id = "3", title = "piano live")
+    assertEquals(
+      listOf(complete, partial),
+      mergeUnifiedSearchResults(emptyList(), listOf(partial, rejected, complete), emptyList(), "lofi piano studio live"),
+    )
+    assertEquals(
+      listOf(partial),
+      mergeUnifiedSearchResults(emptyList(), listOf(rejected, partial), emptyList(), "lofi piano live"),
+    )
+  }
+
+  @Test fun shortQueryTokensAreUsedWhenThereAreNoLongerWords() {
+    val both = song("audius").copy(title = "X / Y")
+    val onlyX = both.copy(id = "2", title = "X")
+    assertEquals(listOf(both), mergeUnifiedSearchResults(emptyList(), listOf(onlyX, both), emptyList(), "x y"))
   }
 
   @Test fun downloadedTrackRoundTripsLyricsIncludingRomajiAndWordTiming() {
