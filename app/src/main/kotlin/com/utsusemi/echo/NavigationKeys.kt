@@ -15,6 +15,9 @@ import kotlinx.serialization.Serializable
 /** NetEase Cloud Music WebView login. */
 @Serializable data object NetEaseLogin : NavKey
 
+/** Local device music (MediaStore) and offline downloaded songs. */
+@Serializable data object LocalMusic : NavKey
+
 @Serializable data class ArtistDetail(val artistId: String, val artistName: String) : NavKey
 
 /**

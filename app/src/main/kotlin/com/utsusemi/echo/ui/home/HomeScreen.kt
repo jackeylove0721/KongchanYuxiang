@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -172,6 +173,20 @@ private fun HomeFeedContent(
       }
     }
 
+    if (feed.openRadioStations.isNotEmpty()) {
+      item { SectionHeader(title = "音乐电台") }
+      item {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          items(feed.openRadioStations, key = { "${it.source}:${it.id}" }) { station ->
+            RadioStationCard(
+              station = station,
+              onClick = { onPlaySong(station, feed.openRadioStations) },
+            )
+          }
+        }
+      }
+    }
+
     if (feed.quickListenSongs.isNotEmpty()) {
       item { SectionHeader(title = "开始收听") }
       items(feed.quickListenSongs, key = { "${it.source}:${it.id}" }) { song ->
@@ -277,6 +292,87 @@ private fun StackedCovers(primary: String, secondary: String) {
   }
 }
 
+/** Compact frosted glass card for one curated live radio station. */
+@Composable
+private fun RadioStationCard(station: Song, onClick: () -> Unit) {
+  val palette = EchoTheme.palette
+  val shape = RoundedCornerShape(20.dp)
+  val coverUrl = station.effectiveCoverUrl(LocalCustomCovers.current)
+  Column(
+    modifier =
+      Modifier
+        .width(148.dp)
+        .clip(shape)
+        .background(palette.glassCardFill)
+        .border(1.dp, palette.glassBorder, shape)
+        .clickable(onClick = onClick)
+        .padding(12.dp)
+  ) {
+    Box(modifier = Modifier.fillMaxWidth().height(96.dp)) {
+      if (coverUrl.isNotBlank()) {
+        CoverImage(
+          url = coverUrl,
+          modifier = Modifier.fillMaxSize(),
+          shape = RoundedCornerShape(14.dp),
+          contentDescription = station.title,
+        )
+      } else {
+        Box(
+          modifier =
+            Modifier
+              .fillMaxSize()
+              .clip(RoundedCornerShape(14.dp))
+              .background(Color.White.copy(alpha = 0.06f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Radio,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(28.dp),
+          )
+        }
+      }
+      Box(
+        modifier =
+          Modifier
+            .align(Alignment.TopStart)
+            .padding(8.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(Color.Black.copy(alpha = 0.45f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+      ) {
+        Text(
+          text = "直播电台",
+          color = palette.accent,
+          style = MaterialTheme.typography.labelSmall,
+          fontSize = 10.sp,
+          maxLines = 1,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.height(10.dp))
+    Text(
+      text = station.title,
+      color = palette.textPrimary,
+      style = MaterialTheme.typography.titleSmall,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    if (station.artist.isNotBlank()) {
+      Text(
+        text = station.artist,
+        color = palette.textTertiary,
+        style = MaterialTheme.typography.labelSmall,
+        fontSize = 11.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
 /** Tall rounded poster card with a full-bleed cover and a bottom scrim. */
 @Composable
 private fun PosterCard(playlist: OnlinePlaylist, onClick: () -> Unit) {
@@ -348,7 +444,10 @@ fun HomeScreenPreview() {
   KongchanYuxiangTheme {
     AmbientBackground {
       HomeScreen(
-        uiState = HomeUiState.Success(SampleData.feed),
+        uiState =
+          HomeUiState.Success(
+            SampleData.feed.copy(openRadioStations = SampleData.songs.take(3))
+          ),
         favorites = SampleData.favoriteKeys,
         onRefresh = {},
         onOpenSearch = {},

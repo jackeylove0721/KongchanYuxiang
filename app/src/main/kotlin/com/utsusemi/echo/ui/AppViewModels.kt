@@ -15,9 +15,12 @@ import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.ArtistProfile
 import com.utsusemi.echo.model.AudioSourceMode
 import com.utsusemi.echo.model.CustomAudioSource
+import com.utsusemi.echo.model.DownloadProgress
+import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.HomeFeed
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.player.PlayerController
@@ -69,7 +72,9 @@ class HomeViewModel(
     loadJob = viewModelScope.launch {
       _uiState.value = repositoryResult { repository.loadHomeFeed(forceRefresh) }.fold(
         onSuccess = { feed ->
-          if (feed.dailyPicks.isEmpty() && feed.featuredPlaylists.isEmpty() && feed.quickListenSongs.isEmpty()) {
+          if (feed.dailyPicks.isEmpty() && feed.featuredPlaylists.isEmpty() &&
+            feed.quickListenSongs.isEmpty() && feed.openRadioStations.isEmpty()
+          ) {
             HomeUiState.Error("暂无首页内容，请稍后重试")
           } else {
             HomeUiState.Success(feed)
@@ -98,6 +103,7 @@ data class SearchUiState(
   val results: List<Song> = emptyList(),
   val isLoading: Boolean = false,
   val error: String? = null,
+  val category: SearchCategory = SearchCategory.ALL,
 )
 
 class SearchViewModel(private val repository: MusicRepository) : ViewModel() {
@@ -111,19 +117,30 @@ class SearchViewModel(private val repository: MusicRepository) : ViewModel() {
   fun onQueryChange(query: String) {
     if (query == uiState.value.query) return
     searchJob?.cancel()
-    _uiState.value = SearchUiState(query = query)
+    val category = uiState.value.category
+    _uiState.value = SearchUiState(query = query, category = category)
+    if (query.isBlank() && category == SearchCategory.RADIO) submitSearch()
+  }
+
+  fun setCategory(category: SearchCategory) {
+    if (category == uiState.value.category) return
+    _uiState.update { it.copy(category = category) }
+    submitSearch()
   }
 
   fun submitSearch(queryOverride: String? = null) {
     val query = (queryOverride ?: uiState.value.query).trim()
+    val category = uiState.value.category
     searchJob?.cancel()
-    _uiState.value = SearchUiState(query = query, isLoading = query.isNotEmpty())
-    if (query.isEmpty()) return
+    val initial = SearchUiState(query = query, category = category)
+    val load = query.isNotEmpty() || category == SearchCategory.RADIO
+    _uiState.value = initial.copy(isLoading = load)
+    if (!load) return
 
     searchJob = viewModelScope.launch {
-      _uiState.value = repositoryResult { repository.searchSongs(query) }.fold(
-        onSuccess = { SearchUiState(query = query, results = it) },
-        onFailure = { SearchUiState(query = query, error = "搜索失败，请重试") },
+      _uiState.value = repositoryResult { repository.searchSongs(query, category) }.fold(
+        onSuccess = { initial.copy(results = it) },
+        onFailure = { initial.copy(error = "搜索失败，请重试") },
       )
     }
   }
@@ -131,7 +148,18 @@ class SearchViewModel(private val repository: MusicRepository) : ViewModel() {
   fun clearHistory() = writeToStore { repository.clearSearchHistory() }
 }
 
-class LibraryViewModel(private val repository: MusicRepository) : ViewModel() {
+class LibraryViewModel(
+  private val repository: MusicRepository,
+  private val playerController: PlayerController,
+) : ViewModel() {
+  val downloadedTracks: StateFlow<List<DownloadedTrack>> =
+    repository.downloadedTracks.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+  val activeDownloads: StateFlow<Map<String, DownloadProgress>> = repository.activeDownloads
+  private val _deviceLocalSongs = MutableStateFlow<List<Song>>(emptyList())
+  val deviceLocalSongs: StateFlow<List<Song>> = _deviceLocalSongs.asStateFlow()
+  private val _isScanningLocal = MutableStateFlow(false)
+  val isScanningLocal: StateFlow<Boolean> = _isScanningLocal.asStateFlow()
+
   val favorites: StateFlow<List<Song>> =
     repository.favoriteSongs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
   val recent: StateFlow<List<Song>> =
@@ -152,6 +180,26 @@ class LibraryViewModel(private val repository: MusicRepository) : ViewModel() {
       }
     }
   }
+
+  fun scanLocalMusic() {
+    if (!_isScanningLocal.compareAndSet(false, true)) return
+    viewModelScope.launch {
+      try {
+        _deviceLocalSongs.value = repositoryResult { repository.scanDeviceLocalMusic() }.getOrDefault(emptyList())
+      } finally {
+        _isScanningLocal.value = false
+      }
+    }
+  }
+
+  fun downloadSong(song: Song, onResult: ((Boolean, String) -> Unit)? = null) =
+    repository.downloadSong(song, onResult)
+
+  fun cancelDownload(songKey: String) = repository.cancelDownload(songKey)
+
+  fun deleteDownload(songKey: String) = writeToStore { repository.deleteDownloadedTrack(songKey) }
+
+  fun playLocalSongs(song: Song, queue: List<Song>) = playerController.playTrack(song, queue)
 
   fun refreshNetEasePlaylists() {
     neteasePlaylistsJob?.cancel()
@@ -732,7 +780,7 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
     val viewModel = when (modelClass) {
       HomeViewModel::class.java -> HomeViewModel(repository, container.playerController)
       SearchViewModel::class.java -> SearchViewModel(repository)
-      LibraryViewModel::class.java -> LibraryViewModel(repository)
+      LibraryViewModel::class.java -> LibraryViewModel(repository, container.playerController)
       ChartsViewModel::class.java -> ChartsViewModel(repository)
       PlaylistDetailViewModel::class.java -> PlaylistDetailViewModel(repository, container.playerController)
       ArtistDetailViewModel::class.java -> ArtistDetailViewModel(repository, container.playerController)

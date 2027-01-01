@@ -3,9 +3,12 @@ package com.utsusemi.echo
 import android.app.Application
 import android.content.Context
 import com.utsusemi.echo.data.MusicRepository
+import com.utsusemi.echo.data.local.LocalMusicScanner
+import com.utsusemi.echo.data.local.SongDownloadManager
 import com.utsusemi.echo.data.local.UserMusicStore
 import com.utsusemi.echo.data.lx.LxScriptEngine
 import com.utsusemi.echo.data.remote.AppUpdateChecker
+import com.utsusemi.echo.data.remote.OpenMusicSourcesApi
 import com.utsusemi.echo.player.PlayerController
 
 class EchoApp : Application() {
@@ -22,7 +25,14 @@ class AppContainer(context: Context) {
   val appContext: Context = context.applicationContext
 
   val lxScriptEngine = LxScriptEngine(appContext)
-  val musicRepository = MusicRepository(store = UserMusicStore(appContext), lxScriptEngine = lxScriptEngine)
+  private val store = UserMusicStore(appContext)
+  val musicRepository = MusicRepository(
+    store = store,
+    lxScriptEngine = lxScriptEngine,
+    openSourcesApi = OpenMusicSourcesApi(),
+    localMusicScanner = LocalMusicScanner(appContext),
+    downloadManager = SongDownloadManager(appContext, store),
+  )
   val playerController = PlayerController(appContext, musicRepository)
   val updateChecker = AppUpdateChecker()
 }

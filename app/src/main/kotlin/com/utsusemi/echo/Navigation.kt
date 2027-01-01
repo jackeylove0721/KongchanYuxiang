@@ -39,6 +39,7 @@ import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.SongMvInfo
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.resolvedArtists
+import com.utsusemi.echo.model.songStorageKey
 import com.utsusemi.echo.ui.AppViewModelFactory
 import com.utsusemi.echo.ui.ArtistDetailViewModel
 import com.utsusemi.echo.ui.HomeViewModel
@@ -61,6 +62,7 @@ import com.utsusemi.echo.ui.components.PlayQueueSheet
 import com.utsusemi.echo.ui.components.favoriteKey
 import com.utsusemi.echo.ui.home.HomeScreen
 import com.utsusemi.echo.ui.library.LibraryScreen
+import com.utsusemi.echo.ui.library.LocalMusicScreen
 import com.utsusemi.echo.ui.player.FullScreenPlayerOverlay
 import com.utsusemi.echo.ui.player.MvPlayerOverlay
 import com.utsusemi.echo.ui.playlist.PlaylistDetailScreen
@@ -109,6 +111,11 @@ fun MainNavigation(
   val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
   val neteasePlaylists by libraryViewModel.neteasePlaylists.collectAsStateWithLifecycle()
   val favoriteKeys = remember(favoriteSongs) { favoriteSongs.map(::favoriteKey).toSet() }
+  val downloadedTracks by libraryViewModel.downloadedTracks.collectAsStateWithLifecycle()
+  val activeDownloads by libraryViewModel.activeDownloads.collectAsStateWithLifecycle()
+  val deviceLocalSongs by libraryViewModel.deviceLocalSongs.collectAsStateWithLifecycle()
+  val isScanningLocal by libraryViewModel.isScanningLocal.collectAsStateWithLifecycle()
+  val downloadedKeys = remember(downloadedTracks) { downloadedTracks.map { songStorageKey(it.song) }.toSet() }
 
   val detailViewModel: PlaylistDetailViewModel = viewModel(factory = factory)
   val detailState by detailViewModel.uiState.collectAsStateWithLifecycle()
@@ -339,6 +346,8 @@ fun MainNavigation(
                         onRefreshNetEasePlaylists = libraryViewModel::refreshNetEasePlaylists,
                         onStartHeartbeat = { startHeartbeat(null) },
                         isHeartbeatLoading = playbackState.isHeartbeatLoading,
+                        localMusicCount = downloadedTracks.size + deviceLocalSongs.size,
+                        onOpenLocalMusic = { backStack.add(LocalMusic) },
                       )
                     2 ->
                       SettingsScreen(
@@ -401,6 +410,31 @@ fun MainNavigation(
                   onPlaySong = { song, queue -> homeViewModel.playSong(song, queue) },
                   onToggleFavorite = ::toggleFavorite,
                   onAddToPlaylist = { songForPlaylist = it },
+                  onArtistClick = ::openArtistForSong,
+                  onSelectCategory = searchViewModel::setCategory,
+                )
+              }
+
+              entry<LocalMusic> {
+                LocalMusicScreen(
+                  downloadedTracks = downloadedTracks,
+                  activeDownloads = activeDownloads,
+                  deviceLocalSongs = deviceLocalSongs,
+                  isScanningLocal = isScanningLocal,
+                  favorites = favoriteKeys,
+                  onBack = ::popBack,
+                  onScanDeviceMusic = { libraryViewModel.scanLocalMusic() },
+                  onPlaySong = { song, queue -> libraryViewModel.playLocalSongs(song, queue) },
+                  onPlayAll = { songs ->
+                    songs.firstOrNull()?.let { song -> libraryViewModel.playLocalSongs(song, songs) }
+                  },
+                  onToggleFavorite = ::toggleFavorite,
+                  onAddToPlaylist = { songForPlaylist = it },
+                  onCancelDownload = { songKey -> libraryViewModel.cancelDownload(songKey) },
+                  onDeleteDownload = { songKey ->
+                    libraryViewModel.deleteDownload(songKey)
+                    notify("已删除本地下载")
+                  },
                   onArtistClick = ::openArtistForSong,
                 )
               }
@@ -631,6 +665,13 @@ fun MainNavigation(
         onCancelSleepTimer = {
           player.cancelSleepTimer()
           notify("已取消定时关闭")
+        },
+        isCurrentSongDownloaded =
+          playbackState.currentSong?.let { downloadedKeys.contains(songStorageKey(it)) } == true,
+        currentSongDownloadProgress =
+          playbackState.currentSong?.let { activeDownloads[songStorageKey(it)] },
+        onDownloadSong = { song ->
+          libraryViewModel.downloadSong(song, onResult = { _, msg -> notify(msg) })
         },
       )
 

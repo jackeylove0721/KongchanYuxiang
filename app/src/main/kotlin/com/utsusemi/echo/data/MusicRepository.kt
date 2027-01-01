@@ -1,34 +1,65 @@
 package com.utsusemi.echo.data
 
 import android.net.Uri
+import com.utsusemi.echo.data.local.LocalMusicScanner
+import com.utsusemi.echo.data.local.SongDownloadManager
 import com.utsusemi.echo.data.local.UserMusicStore
 import com.utsusemi.echo.data.lx.LxScriptEngine
 import com.utsusemi.echo.data.remote.HeartbeatApiResult
 import com.utsusemi.echo.data.remote.OnlineMusicApi
 import com.utsusemi.echo.data.remote.OnlineMusicException
+import com.utsusemi.echo.data.remote.OpenMusicSourcesApi
 import com.utsusemi.echo.data.remote.withNetworkFallback
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.ArtistProfile
 import com.utsusemi.echo.model.AudioSourceMode
 import com.utsusemi.echo.model.CustomAudioSource
 import com.utsusemi.echo.model.CustomSourceType
+import com.utsusemi.echo.model.DownloadProgress
+import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.HomeFeed
 import com.utsusemi.echo.model.LyricLine
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.NetEaseQrStatus
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.SongMvInfo
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.albumCoverKey
+import com.utsusemi.echo.model.isLiveRadio
+import com.utsusemi.echo.model.isLocalFile
 import com.utsusemi.echo.model.resolvedArtists
 import com.utsusemi.echo.model.songCoverKey
+import com.utsusemi.echo.model.songStorageKey
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+internal fun mergeUnifiedSearchResults(
+  primary: List<Song>,
+  audius: List<Song>,
+  archive: List<Song>,
+): List<Song> {
+  val ordered = if (primary.all { it.source == "itunes" }) {
+    audius + archive + primary
+  } else {
+    primary + audius + archive
+  }
+  return ordered.distinctBy { it.source to it.id }
+}
 
 internal fun blendHeartbeatQueue(
   seed: Song?,
@@ -76,8 +107,12 @@ class MusicRepository(
   private val api: OnlineMusicApi = OnlineMusicApi(),
   private val store: UserMusicStore,
   private val lxScriptEngine: LxScriptEngine? = null,
+  private val openSourcesApi: OpenMusicSourcesApi = OpenMusicSourcesApi(),
+  private val localMusicScanner: LocalMusicScanner? = null,
+  private val downloadManager: SongDownloadManager? = null,
 ) {
 
+  private val radioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var cachedHomeFeed: HomeFeed? = null
   private var cachedToplists: List<OnlinePlaylist>? = null
   private val playlistDetailCache = ConcurrentHashMap<String, Pair<OnlinePlaylist, List<Song>>>()
@@ -91,17 +126,24 @@ class MusicRepository(
     if (!forceRefresh) cachedHomeFeed?.let { return it }
 
     val cookie = store.currentNetEaseAccount().cookie
-    val featured = withNetworkFallback(emptyList()) { api.fetchRecommendedPlaylists(12, cookie) }
-
-    val hotSongs = loadPlaylistSongs(HOT_CHART_ID)
-    val risingSongs = loadPlaylistSongs(RISING_CHART_ID)
-    val newSongs = loadPlaylistSongs(NEW_SONGS_CHART_ID)
-
-    val feed = HomeFeed(
-      dailyPicks = hotSongs.ifEmpty { risingSongs },
-      featuredPlaylists = featured,
-      quickListenSongs = newSongs.ifEmpty { risingSongs },
-    )
+    val feed = coroutineScope {
+      val featured = async { withNetworkFallback(emptyList()) { api.fetchRecommendedPlaylists(12, cookie) } }
+      val radios = async { withNetworkFallback(emptyList()) { openSourcesApi.fetchCuratedMusicRadios(8) } }
+      val hot = async { loadPlaylistSongs(HOT_CHART_ID) }
+      val rising = async { loadPlaylistSongs(RISING_CHART_ID) }
+      val newSongs = async { loadPlaylistSongs(NEW_SONGS_CHART_ID) }
+      val daily = hot.await().ifEmpty { rising.await() }
+      val quick = newSongs.await().ifEmpty { rising.await() }
+      val trending = if (daily.isEmpty() && quick.isEmpty()) {
+        withNetworkFallback(emptyList()) { openSourcesApi.fetchAudiusTrending(12) }
+      } else emptyList()
+      HomeFeed(
+        dailyPicks = daily.ifEmpty { trending },
+        featuredPlaylists = featured.await(),
+        quickListenSongs = quick.ifEmpty { trending },
+        openRadioStations = radios.await(),
+      )
+    }
     currentCoroutineContext().ensureActive()
     cachedHomeFeed = feed
     return feed
@@ -128,10 +170,28 @@ class MusicRepository(
 
   // ---------- search ----------
 
-  suspend fun searchSongs(query: String, limit: Int = 30): List<Song> {
+  suspend fun searchSongs(query: String, category: SearchCategory = SearchCategory.ALL): List<Song> {
     val trimmed = query.trim()
-    if (trimmed.isNotEmpty()) store.addSearchQuery(trimmed)
-    return api.searchSongs(trimmed, limit, store.currentNetEaseAccount().cookie)
+    if (trimmed.isEmpty()) {
+      return if (category == SearchCategory.RADIO) {
+        withNetworkFallback(emptyList()) { openSourcesApi.fetchCuratedMusicRadios() }
+      } else emptyList()
+    }
+    store.addSearchQuery(trimmed)
+    return when (category) {
+      SearchCategory.INSTRUMENTAL -> openSourcesApi.searchArchiveInstrumental(trimmed)
+      SearchCategory.RADIO -> openSourcesApi.searchRadioStations(trimmed)
+      SearchCategory.ALL -> coroutineScope {
+        val primary = async {
+          withNetworkFallback(emptyList()) { api.searchSongs(trimmed, neteaseCookie = store.currentNetEaseAccount().cookie) }
+        }
+        val audius = async { withNetworkFallback(emptyList()) { openSourcesApi.searchAudius(trimmed, limit = 12) } }
+        val archive = async {
+          withNetworkFallback(emptyList()) { openSourcesApi.searchArchiveInstrumental(trimmed, limit = 8) }
+        }
+        mergeUnifiedSearchResults(primary.await(), audius.await(), archive.await())
+      }
+    }
   }
 
   // ---------- playback ----------
@@ -158,6 +218,16 @@ class MusicRepository(
   }
 
   suspend fun resolveAudioUrl(song: Song, mode: AudioSourceMode? = null): String? {
+    if (song.isLocalFile()) return song.audioUrl?.takeIf { it.isNotBlank() }
+    downloadManager?.findLocalFilePath(song)?.let { return Uri.fromFile(File(it)).toString() }
+    when (song.source) {
+      "audius" -> return openSourcesApi.resolveAudiusStreamUrl(song.id)
+      "archive" -> return openSourcesApi.resolveArchiveStreamUrl(song.id)
+      "radio" -> {
+        radioScope.launch { openSourcesApi.notifyRadioClick(song.id) }
+        return song.audioUrl
+      }
+    }
     if (song.audioUrl != null && song.source == "itunes") return song.audioUrl
     val effectiveMode = mode ?: store.currentSettings().audioSourceMode
     val customSources = store.currentCustomSources()
@@ -193,7 +263,9 @@ class MusicRepository(
   }
 
   suspend fun fetchLyrics(song: Song, forceRefresh: Boolean = false): List<LyricLine> {
-    val key = "${song.source}:${song.id}"
+    downloadManager?.findOfflineLyrics(song)?.takeIf { it.isNotEmpty() }?.let { return it }
+    if (song.isLiveRadio() || song.isLocalFile()) return emptyList()
+    val key = songStorageKey(song)
     if (!forceRefresh) lyricsCache[key]?.let { return it }
     val lyrics = withNetworkFallback(emptyList()) {
       api.fetchLyrics(song, store.currentNetEaseAccount().cookie)
@@ -461,6 +533,30 @@ class MusicRepository(
       .map { it.trim() }
       .filter { it.isNotEmpty() }
       .joinToString("; ")
+
+  // ---------- device audio and downloads ----------
+
+  val downloadedTracks: Flow<List<DownloadedTrack>> get() = downloadManager?.downloadedTracks ?: store.downloadedTracks
+  val activeDownloads: StateFlow<Map<String, DownloadProgress>> =
+    downloadManager?.activeDownloads ?: MutableStateFlow(emptyMap())
+
+  suspend fun scanDeviceLocalMusic(): List<Song> = localMusicScanner?.scanDeviceAudio().orEmpty()
+
+  fun downloadSong(song: Song, onResult: ((Boolean, String) -> Unit)? = null) {
+    if (downloadManager == null) {
+      onResult?.invoke(false, "下载服务不可用")
+      return
+    }
+    downloadManager.startDownload(song, { resolveAudioUrl(it) }, { fetchLyrics(it) }, onResult)
+  }
+
+  fun cancelDownload(songKey: String) {
+    downloadManager?.cancelDownload(songKey)
+  }
+
+  suspend fun deleteDownloadedTrack(songKey: String) {
+    downloadManager?.deleteDownload(songKey)
+  }
 
   // ---------- local store passthrough ----------
 

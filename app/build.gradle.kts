@@ -11,8 +11,8 @@ android {
     applicationId = "com.utsusemi.echo"
     minSdk = 26
     targetSdk = 35
-    versionCode = 6
-    versionName = "1.0.8"
+    versionCode = 7
+    versionName = "1.1-beta"
   }
 
   buildTypes {
@@ -83,8 +83,9 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
-  // Media3 (ExoPlayer + MediaSession)
+  // Media3 (ExoPlayer + HLS + MediaSession)
   implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
 

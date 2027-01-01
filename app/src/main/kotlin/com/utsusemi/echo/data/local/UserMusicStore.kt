@@ -12,18 +12,22 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.CustomAudioSource
 import com.utsusemi.echo.model.CustomSourceType
+import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.UserPlaylist
+import com.utsusemi.echo.model.songStorageKey
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -40,6 +44,7 @@ class UserMusicStore(private val context: Context) {
   private object Keys {
     val FAVORITE_SONGS = stringPreferencesKey("favorite_songs")
     val RECENT_SONGS = stringPreferencesKey("recent_songs")
+    val DOWNLOADED_TRACKS = stringPreferencesKey("downloaded_tracks")
     val USER_PLAYLISTS = stringPreferencesKey("user_playlists")
     val SEARCH_HISTORY = stringPreferencesKey("search_history")
     val SETTINGS = stringPreferencesKey("settings")
@@ -79,6 +84,27 @@ class UserMusicStore(private val context: Context) {
     preferences.map { prefs ->
       decodePreference(prefs, Keys.CUSTOM_COVERS, emptyMap<String, String>()).orEmpty()
     }
+
+  val downloadedTracks: Flow<List<DownloadedTrack>> = preferences
+    .distinctUntilChanged { old, new -> old[Keys.DOWNLOADED_TRACKS] == new[Keys.DOWNLOADED_TRACKS] }
+    .map { prefs -> decodePreference(prefs, Keys.DOWNLOADED_TRACKS, emptyList<DownloadedTrack>()).orEmpty() }
+    .flowOn(Dispatchers.Default)
+
+  suspend fun currentDownloadedTracks(): List<DownloadedTrack> = downloadedTracks.first()
+
+  suspend fun saveDownloadedTrack(track: DownloadedTrack) =
+    updateDownloads(songStorageKey(track.song), track)
+
+  suspend fun removeDownloadedTrack(songKey: String) = updateDownloads(songKey, null)
+
+  private suspend fun updateDownloads(songKey: String, replacement: DownloadedTrack?) {
+    context.dataStore.edit { prefs ->
+      val tracks = decodePreference(prefs, Keys.DOWNLOADED_TRACKS, emptyList<DownloadedTrack>())
+        ?: throw IOException("无法读取下载记录")
+      val remaining = tracks.filterNot { songStorageKey(it.song) == songKey }
+      prefs[Keys.DOWNLOADED_TRACKS] = json.encodeToString(listOfNotNull(replacement) + remaining)
+    }
+  }
 
   suspend fun toggleFavorite(song: Song): Boolean {
     var isFavorite = false

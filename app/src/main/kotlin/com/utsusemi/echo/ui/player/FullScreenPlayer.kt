@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -94,10 +96,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.utsusemi.echo.model.AppSettings
+import com.utsusemi.echo.model.DownloadProgress
 import com.utsusemi.echo.model.PlayMode
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.albumCoverKey
 import com.utsusemi.echo.model.effectiveCoverUrl
+import com.utsusemi.echo.model.isLiveRadio
+import com.utsusemi.echo.model.isLocalFile
 import com.utsusemi.echo.model.songCoverKey
 import com.utsusemi.echo.player.PlaybackState
 import com.utsusemi.echo.ui.SampleData
@@ -140,6 +145,9 @@ fun FullScreenPlayerOverlay(
   onSetSleepTimerMinutes: (Int) -> Unit = {},
   onSetSleepTimerStopAfterTrack: () -> Unit = {},
   onCancelSleepTimer: () -> Unit = {},
+  isCurrentSongDownloaded: Boolean = false,
+  currentSongDownloadProgress: DownloadProgress? = null,
+  onDownloadSong: (Song) -> Unit = {},
 ) {
   BackHandler(enabled = visible) { onDismiss() }
 
@@ -173,6 +181,9 @@ fun FullScreenPlayerOverlay(
       onSetSleepTimerMinutes = onSetSleepTimerMinutes,
       onSetSleepTimerStopAfterTrack = onSetSleepTimerStopAfterTrack,
       onCancelSleepTimer = onCancelSleepTimer,
+      isCurrentSongDownloaded = isCurrentSongDownloaded,
+      currentSongDownloadProgress = currentSongDownloadProgress,
+      onDownloadSong = onDownloadSong,
     )
   }
 }
@@ -205,6 +216,9 @@ fun FullScreenPlayer(
   onSetSleepTimerMinutes: (Int) -> Unit = {},
   onSetSleepTimerStopAfterTrack: () -> Unit = {},
   onCancelSleepTimer: () -> Unit = {},
+  isCurrentSongDownloaded: Boolean = false,
+  currentSongDownloadProgress: DownloadProgress? = null,
+  onDownloadSong: (Song) -> Unit = {},
 ) {
   val song = playbackState.currentSong
   var lyricsMode by remember { mutableStateOf(false) }
@@ -454,6 +468,9 @@ fun FullScreenPlayer(
       onOpenMv = { onOpenMv(song) },
       onChangeCover = { showImportSheet = true },
       onOpenSleepTimer = { showSleepTimerSheet = true },
+      isDownloaded = isCurrentSongDownloaded,
+      downloadProgress = currentSongDownloadProgress,
+      onDownloadSong = { onDownloadSong(song) },
     )
 
     SleepTimerSheet(
@@ -893,11 +910,15 @@ private fun PlayerMoreActionsSheet(
   onOpenMv: () -> Unit,
   onChangeCover: () -> Unit,
   onOpenSleepTimer: () -> Unit,
+  isDownloaded: Boolean = false,
+  downloadProgress: DownloadProgress? = null,
+  onDownloadSong: () -> Unit = {},
 ) {
   if (song == null) return
   val palette = EchoTheme.palette
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val activeDownload = downloadProgress
 
   val sleepTimerLabel =
     when {
@@ -990,6 +1011,31 @@ private fun PlayerMoreActionsSheet(
             onAddToPlaylist()
           },
         )
+        if (!song.isLiveRadio() && !song.isLocalFile()) {
+          MoreActionRow(
+            icon = if (isDownloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
+            title =
+              when {
+                isDownloaded -> "已下载到本地"
+                activeDownload != null -> "正在下载…"
+                else -> "下载歌曲"
+              },
+            trailingLabel =
+              when {
+                isDownloaded -> "离线可用"
+                activeDownload != null ->
+                  (activeDownload.fraction.coerceIn(0f, 1f) * 100).toInt().toString() + "%"
+                else -> "离线可播"
+              },
+            trailingHighlighted = isDownloaded || activeDownload != null,
+            onClick = {
+              if (!isDownloaded && activeDownload == null) {
+                onDismiss()
+                onDownloadSong()
+              }
+            },
+          )
+        }
         MoreActionRow(
           icon = Icons.AutoMirrored.Filled.QueueMusic,
           title = "插播相似歌曲",

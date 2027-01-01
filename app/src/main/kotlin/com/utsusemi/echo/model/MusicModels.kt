@@ -23,6 +23,39 @@ data class Song(
   val mvId: String = "",
 )
 
+fun songStorageKey(song: Song): String = "${song.source}:${song.id}"
+fun Song.isLiveRadio(): Boolean = source == "radio"
+fun Song.isLocalFile(): Boolean = source == "local"
+
+@Serializable
+enum class SearchCategory {
+  ALL,
+  INSTRUMENTAL,
+  RADIO,
+}
+
+@Serializable
+data class DownloadedTrack(
+  val song: Song,
+  val filePath: String,
+  val fileSizeBytes: Long = 0L,
+  val downloadedAtMs: Long = 0L,
+  val localCoverPath: String = "",
+  val lyricsJson: String = "",
+)
+
+data class DownloadProgress(
+  val songKey: String,
+  val song: Song,
+  val downloadedBytes: Long = 0L,
+  val totalBytes: Long = 0L,
+  val isFailed: Boolean = false,
+  val errorMessage: String = "",
+) {
+  val fraction: Float
+    get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
 data class SongMvInfo(
   val mvId: String,
   val title: String,
@@ -137,12 +170,14 @@ enum class PlayMode {
   HEARTBEAT,
 }
 
+@Serializable
 data class LyricWord(
   val startMs: Long,
   val durationMs: Long,
   val text: String,
 )
 
+@Serializable
 data class LyricLine(
   val timeMs: Long,
   val text: String,
@@ -155,6 +190,7 @@ data class HomeFeed(
   val dailyPicks: List<Song>,
   val featuredPlaylists: List<OnlinePlaylist>,
   val quickListenSongs: List<Song>,
+  val openRadioStations: List<Song> = emptyList(),
 )
 
 @Serializable

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -58,7 +59,6 @@ import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.components.AmbientBackground
 import com.utsusemi.echo.ui.components.CircleGlassButton
 import com.utsusemi.echo.ui.components.CoverImage
-import com.utsusemi.echo.ui.components.EmptyState
 import com.utsusemi.echo.ui.components.SectionHeader
 import com.utsusemi.echo.ui.theme.EchoTheme
 import com.utsusemi.echo.ui.theme.KongchanYuxiangTheme
@@ -82,6 +82,8 @@ fun LibraryScreen(
   onRefreshNetEasePlaylists: () -> Unit = {},
   onStartHeartbeat: () -> Unit = {},
   isHeartbeatLoading: Boolean = false,
+  localMusicCount: Int = 0,
+  onOpenLocalMusic: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val palette = EchoTheme.palette
@@ -188,11 +190,32 @@ fun LibraryScreen(
 
       item { SectionHeader(title = "我的歌单") }
 
-      if (playlists.isEmpty()) {
-        item { EmptyState(message = "还没有歌单，点击右上角「+」新建一个") }
-      } else {
-        items(playlists.chunked(2).size) { rowIndex ->
-          val row = playlists.chunked(2)[rowIndex]
+      // 「本地音乐」 is pinned as the first card, so this section never renders an empty state.
+      item {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          LocalMusicGridCard(
+            modifier = Modifier.weight(1f),
+            count = localMusicCount,
+            onClick = onOpenLocalMusic,
+          )
+          val firstPlaylist = playlists.firstOrNull()
+          if (firstPlaylist != null) {
+            PlaylistGridCard(
+              modifier = Modifier.weight(1f),
+              playlist = firstPlaylist,
+              onClick = { onOpenPlaylist(firstPlaylist) },
+              onDelete = { onDeletePlaylist(firstPlaylist) },
+            )
+          } else {
+            Spacer(modifier = Modifier.weight(1f))
+          }
+        }
+      }
+
+      val restPlaylists = playlists.drop(1)
+      if (restPlaylists.isNotEmpty()) {
+        items(restPlaylists.chunked(2).size) { rowIndex ->
+          val row = restPlaylists.chunked(2)[rowIndex]
           Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             row.forEach { playlist ->
               PlaylistGridCard(
@@ -470,6 +493,67 @@ private fun PlaylistGridCard(
   }
 }
 
+/** Built-in pinned card opening the local music & offline downloads page. */
+@Composable
+private fun LocalMusicGridCard(
+  modifier: Modifier = Modifier,
+  count: Int,
+  onClick: () -> Unit,
+) {
+  val palette = EchoTheme.palette
+  val shape = RoundedCornerShape(22.dp)
+  Column(
+    modifier =
+      modifier
+        .clip(shape)
+        .background(palette.glassCardFill)
+        .border(1.dp, palette.glassBorder, shape)
+        .clickable(onClick = onClick)
+        .padding(12.dp)
+  ) {
+    Box(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .height(132.dp)
+          .clip(RoundedCornerShape(16.dp))
+          .background(Color.White.copy(alpha = 0.06f)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.LibraryMusic,
+        contentDescription = null,
+        tint = palette.accent,
+        modifier = Modifier.size(44.dp),
+      )
+    }
+    Spacer(modifier = Modifier.height(10.dp))
+    Text(
+      text = "本地音乐",
+      color = palette.textPrimary,
+      style = MaterialTheme.typography.titleSmall,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Icon(
+        imageVector = Icons.Filled.MusicNote,
+        contentDescription = null,
+        tint = palette.accent,
+        modifier = Modifier.size(12.dp),
+      )
+      Spacer(modifier = Modifier.width(4.dp))
+      Text(
+        text = count.toString() + " 首 · 本地与离线下载",
+        color = palette.textTertiary,
+        style = MaterialTheme.typography.labelSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
 @Composable
 private fun CreatePlaylistDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
   val palette = EchoTheme.palette
@@ -528,6 +612,8 @@ fun LibraryScreenPreview() {
         onDeletePlaylist = {},
         onStartHeartbeat = {},
         isHeartbeatLoading = false,
+        localMusicCount = 6,
+        onOpenLocalMusic = {},
       )
     }
   }

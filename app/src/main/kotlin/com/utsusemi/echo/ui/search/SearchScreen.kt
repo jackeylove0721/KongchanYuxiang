@@ -38,7 +38,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
+import com.utsusemi.echo.model.isLiveRadio
 import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.SearchUiState
 import com.utsusemi.echo.ui.components.CircleGlassButton
@@ -68,6 +70,7 @@ fun SearchScreen(
   onAddToPlaylist: (Song) -> Unit,
   modifier: Modifier = Modifier,
   onArtistClick: (Song) -> Unit = {},
+  onSelectCategory: (SearchCategory) -> Unit = {},
 ) {
   val keyboard = LocalSoftwareKeyboardController.current
 
@@ -103,6 +106,21 @@ fun SearchScreen(
       )
     }
 
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      searchCategories.forEach { category ->
+        GlassChip(
+          text = categoryLabel(category),
+          onClick = { onSelectCategory(category) },
+          selected = uiState.category == category,
+        )
+      }
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
     if (uiState.isLoading) {
       LoadingState(modifier = Modifier.fillMaxWidth(), message = "正在搜索…")
       return@Column
@@ -118,7 +136,8 @@ fun SearchScreen(
     }
 
     val hasResults = uiState.results.isNotEmpty()
-    val showSuggestions = !hasResults && uiState.query.isBlank()
+    val isRadio = uiState.category == SearchCategory.RADIO
+    val showSuggestions = !hasResults && !isRadio && uiState.query.isBlank()
 
     if (showSuggestions) {
       Column(
@@ -160,7 +179,11 @@ fun SearchScreen(
     }
 
     if (!hasResults) {
-      EmptyState(message = "没有找到与「${uiState.query}」相关的歌曲")
+      if (isRadio && uiState.query.isBlank()) {
+        EmptyState(message = "暂时没有可用的音乐电台，请稍后重试")
+      } else {
+        EmptyState(message = "没有找到与「${uiState.query}」相关的歌曲")
+      }
       return@Column
     }
 
@@ -171,24 +194,49 @@ fun SearchScreen(
     ) {
       item {
         Text(
-          text = "搜索结果 · ${uiState.results.size} 首",
+          text =
+            if (isRadio && uiState.query.isBlank()) {
+              "音乐电台 · ${uiState.results.size} 个"
+            } else {
+              "搜索结果 · ${uiState.results.size} 首"
+            },
           color = EchoTheme.palette.textSecondary,
           style = MaterialTheme.typography.labelMedium,
         )
       }
       items(uiState.results, key = { "${it.source}:${it.id}" }) { song ->
+        // Radio stations have no artist page, so they never show the artist chevron.
+        val artistClick: (() -> Unit)? =
+          if (song.isLiveRadio()) {
+            null
+          } else {
+            { onArtistClick(song) }
+          }
         SongRowItem(
           song = song,
           isFavorite = favorites.contains(favoriteKey(song)),
           onClick = { onPlaySong(song, uiState.results) },
           onToggleFavorite = { onToggleFavorite(song) },
           onAddToPlaylist = { onAddToPlaylist(song) },
-          onArtistClick = { onArtistClick(song) },
+          onArtistClick = artistClick,
         )
       }
     }
   }
 }
+
+/** The three user-facing search scopes, in display order. */
+private val searchCategories: List<SearchCategory> =
+  listOf(SearchCategory.ALL, SearchCategory.INSTRUMENTAL, SearchCategory.RADIO)
+
+/** Jargon-free chip labels; upstream provider names must never reach the UI. */
+private fun categoryLabel(category: SearchCategory): String =
+  when (category) {
+    SearchCategory.ALL -> "综合"
+    SearchCategory.INSTRUMENTAL -> "纯音乐"
+    SearchCategory.RADIO -> "音乐电台"
+    else -> "综合"
+  }
 
 @Composable
 private fun SearchInput(
@@ -271,6 +319,7 @@ fun SearchScreenPreview() {
       onToggleFavorite = {},
       onAddToPlaylist = {},
       onArtistClick = {},
+      onSelectCategory = {},
     )
   }
 }
