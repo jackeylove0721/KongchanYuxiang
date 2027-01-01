@@ -397,6 +397,7 @@ fun MainNavigation(
                         onSelectPlaybackSourcePriority = settingsViewModel::setPlaybackSourcePriority,
                         platformAccounts = platformAccounts,
                         onOpenAccountCenter = { backStack.add(AccountCenter) },
+                        onToggleAllowConcurrentPlayback = settingsViewModel::setAllowConcurrentPlayback,
                       )
                   }
                 }
@@ -418,6 +419,7 @@ fun MainNavigation(
                   onPlaySong = { song, queue -> homeViewModel.playSong(song, queue) },
                   onToggleFavorite = ::toggleFavorite,
                   onAddToPlaylist = { songForPlaylist = it },
+                  loggedInPlatforms = platformAccounts.filterValues { it.isLoggedIn }.keys,
                   onArtistClick = ::openArtistForSong,
                   onSelectCategory = searchViewModel::setCategory,
                 )

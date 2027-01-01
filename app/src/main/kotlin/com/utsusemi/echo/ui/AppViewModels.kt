@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -110,13 +111,22 @@ data class SearchUiState(
   val category: SearchCategory = SearchCategory.ALL,
 )
 
-class SearchViewModel(private val repository: MusicRepository) : ViewModel() {
+class SearchViewModel internal constructor(
+  searchHistory: Flow<List<String>>,
+  private val clearSearchHistory: suspend () -> Unit,
+  private val searchSongs: suspend (String, SearchCategory) -> List<Song>,
+) : ViewModel() {
+  constructor(repository: MusicRepository) : this(
+    repository.searchHistory, repository::clearSearchHistory, repository::searchSongs,
+  )
+
   private val _uiState = MutableStateFlow(SearchUiState())
   val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
   val history: StateFlow<List<String>> =
-    repository.searchHistory.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    searchHistory.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
   val hotKeywords = listOf("高橋優", "シャイトープ", "哭泣少女乐队", "周杰伦", "米津玄師", "毛不易")
   private var searchJob: Job? = null
+  private val resultCache = LinkedHashMap<Pair<String, SearchCategory>, List<Song>>(32, 0.75f, true)
 
   fun onQueryChange(query: String) {
     if (query == uiState.value.query) return
@@ -128,28 +138,40 @@ class SearchViewModel(private val repository: MusicRepository) : ViewModel() {
 
   fun setCategory(category: SearchCategory) {
     if (category == uiState.value.category) return
-    _uiState.update { it.copy(category = category) }
-    submitSearch()
+    search(uiState.value.query.trim(), category)
   }
 
   fun submitSearch(queryOverride: String? = null) {
-    val query = (queryOverride ?: uiState.value.query).trim()
-    val category = uiState.value.category
+    search((queryOverride ?: uiState.value.query).trim(), uiState.value.category)
+  }
+
+  private fun search(query: String, category: SearchCategory) {
     searchJob?.cancel()
     val initial = SearchUiState(query = query, category = category)
+    val key = query to category
+    resultCache[key]?.let { cached ->
+      _uiState.value = initial.copy(results = cached)
+      return
+    }
     val load = query.isNotEmpty() || category == SearchCategory.RADIO
     _uiState.value = initial.copy(isLoading = load)
     if (!load) return
 
     searchJob = viewModelScope.launch {
-      _uiState.value = repositoryResult { repository.searchSongs(query, category) }.fold(
-        onSuccess = { initial.copy(results = it) },
+      _uiState.value = repositoryResult { searchSongs(query, category) }.fold(
+        onSuccess = { songs ->
+          if (songs.isNotEmpty()) {
+            resultCache[key] = songs
+            if (resultCache.size > 30) resultCache.remove(resultCache.keys.first())
+          }
+          initial.copy(results = songs)
+        },
         onFailure = { initial.copy(error = "搜索失败，请重试") },
       )
     }
   }
 
-  fun clearHistory() = writeToStore { repository.clearSearchHistory() }
+  fun clearHistory() = writeToStore(clearSearchHistory)
 }
 
 class LibraryViewModel(
@@ -590,6 +612,9 @@ class SettingsViewModel(
 
   fun setPlaybackSourcePriority(priority: PlaybackSourcePriority) =
     writeToStore { repository.updateSettings { it.copy(playbackSourcePriority = priority) } }
+
+  fun setAllowConcurrentPlayback(enabled: Boolean) =
+    writeToStore { repository.updateSettings { it.copy(allowConcurrentPlayback = enabled) } }
 
   fun setShowBilingualLyrics(show: Boolean) =
     writeToStore { repository.updateSettings { it.copy(showBilingualLyrics = show) } }

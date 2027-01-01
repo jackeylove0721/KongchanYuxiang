@@ -10,6 +10,7 @@ import com.utsusemi.echo.data.remote.OnlineMusicApi
 import com.utsusemi.echo.data.remote.OnlineMusicException
 import com.utsusemi.echo.data.remote.OpenMusicSourcesApi
 import com.utsusemi.echo.data.remote.PlatformAccountHelper
+import com.utsusemi.echo.data.remote.PlatformSearchApi
 import com.utsusemi.echo.data.remote.withNetworkFallback
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.ArtistProfile
@@ -59,8 +60,9 @@ internal fun mergeUnifiedSearchResults(
   archive: List<Song>,
   query: String = "",
 ): List<Song> {
-  val relevant = if (query.isBlank()) audius else rankAudiusResults(audius, query)
-  return (relevant + archive + primary).distinctBy { it.source to it.id }
+  val relevantAudius = if (query.isBlank()) audius else rankOpenSourceResults(audius, query, strictCjkPhrase = false)
+  val relevantArchive = if (query.isBlank()) archive else rankOpenSourceResults(archive, query, strictCjkPhrase = true)
+  return (relevantAudius + relevantArchive + primary).distinctBy { it.source to it.id }
 }
 
 // Common artist and title variants. Fold only for matching, never for display.
@@ -88,6 +90,7 @@ private val simplifiedChars = mapOf(
   '劍' to '剑', '體' to '体', '達' to '达', '學' to '学', '處' to '处', '區' to '区',
   '後' to '后', '萬' to '万', '雙' to '双', '隻' to '只', '簡' to '简', '單' to '单',
   '氣' to '气', '園' to '园', '親' to '亲', '寶' to '宝',
+  '優' to '优', '髙' to '高', '澤' to '泽', '齋' to '斋', '廣' to '广', '濱' to '浜', '嶋' to '岛',
 )
 
 private fun String.normalizedForSearch(): String = buildString {
@@ -104,7 +107,11 @@ private fun Char.isCjk(): Boolean = when (Character.UnicodeScript.of(code)) {
 
 private val searchToken = Regex("[\\p{L}\\p{N}]+")
 
-private fun rankAudiusResults(songs: List<Song>, query: String): List<Song> {
+private fun rankOpenSourceResults(
+  songs: List<Song>,
+  query: String,
+  strictCjkPhrase: Boolean,
+): List<Song> {
   val normalized = query.normalizedForSearch()
   if (normalized.isEmpty()) return songs
   val cjk = normalized.filter { it.isCjk() }
@@ -118,13 +125,14 @@ private fun rankAudiusResults(songs: List<Song>, query: String): List<Song> {
     if (normalized in title || normalized in artist) return 3
     val searchable = title + artist
     if (cjk.length >= 2) {
+      if (strictCjkPhrase) return 0
       return if (distinctCjk.all { it in searchable }) 2 else 0
     }
     val withAlbum = searchable + song.album.normalizedForSearch()
     val matches = tokens.count { it in withAlbum }
     return when {
       matches == tokens.size -> 2
-      matches * 10 >= tokens.size * 7 -> 1
+      !strictCjkPhrase && matches * 10 >= tokens.size * 7 -> 1
       else -> 0
     }
   }
@@ -198,11 +206,9 @@ internal class PlaybackUrlResolver(
     val settings = currentSettings()
     val priority = settings.playbackSourcePriority
     val effectiveMode = mode ?: settings.audioSourceMode
-    val enabledSources = currentCustomSources().filter { it.enabled }
-    val cookie = currentCookie()
 
     suspend fun custom(): String? =
-      if (enabledSources.isEmpty()) null else resolveViaCustomSources(song, enabledSources)
+      resolveViaCustomSources(song, currentCustomSources().filter { it.enabled })
 
     suspend fun resolveByPriority(builtIn: suspend () -> String?): String? = when (priority) {
       PlaybackSourcePriority.OFFICIAL_FIRST -> builtIn() ?: custom()
@@ -214,9 +220,15 @@ internal class PlaybackUrlResolver(
       "audius" -> resolveByPriority { openSourcesApi.resolveAudiusStreamUrl(song.id) }
       "archive" -> resolveByPriority { openSourcesApi.resolveArchiveStreamUrl(song.id) }
       "itunes" -> resolveByPriority { song.audioUrl?.takeIf { it.isNotBlank() } }
+      "qq", "kugou", "kuwo" -> when (priority) {
+        PlaybackSourcePriority.OFFICIAL_ONLY -> api.resolveItunesFallback(song)
+        PlaybackSourcePriority.OFFICIAL_FIRST,
+        PlaybackSourcePriority.CUSTOM_FIRST,
+        -> custom() ?: api.resolveItunesFallback(song)
+      }
       else -> resolveByPriority {
         // The repository owns custom routing. Defer previews until both full-stream paths miss.
-        api.resolveAudioUrl(song, effectiveMode, emptyList(), cookie, allowItunesFallback = false, accountFirst = true)
+        api.resolveAudioUrl(song, effectiveMode, emptyList(), currentCookie(), allowItunesFallback = false, accountFirst = true)
       } ?: api.resolveItunesFallback(song)
     }
   }
@@ -233,6 +245,17 @@ internal class PlaybackUrlResolver(
     }
     return null
   }
+}
+
+internal suspend fun OnlineMusicApi.fetchCatalogLyrics(song: Song, cookie: String): List<LyricLine> {
+  if (song.source !in setOf("qq", "kugou", "kuwo")) return fetchLyrics(song, cookie)
+
+  val match = withNetworkFallback(null) {
+    searchSongs("${song.title} ${song.artist}", neteaseCookie = cookie)
+      .firstOrNull { it.source == "netease" }
+  }
+  // OnlineMusicApi skips the NetEase ID lookup only for iTunes and goes straight to LRCLIB.
+  return fetchLyrics(match ?: song.copy(source = "itunes"), cookie)
 }
 
 internal fun NetEaseAccount.toPlatformAccount(): PlatformAccount = PlatformAccount(
@@ -259,6 +282,7 @@ class MusicRepository(
   private val localMusicScanner: LocalMusicScanner? = null,
   private val downloadManager: SongDownloadManager? = null,
   private val platformAccountHelper: PlatformAccountHelper = PlatformAccountHelper(),
+  private val platformSearchApi: PlatformSearchApi = PlatformSearchApi(),
 ) {
 
   private val radioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -336,6 +360,21 @@ class MusicRepository(
     }
     store.addSearchQuery(trimmed)
     return when (category) {
+      SearchCategory.NETEASE -> withNetworkFallback(emptyList()) {
+        api.searchSongs(trimmed, neteaseCookie = store.currentNetEaseAccount().cookie)
+      }
+      SearchCategory.QQ -> withNetworkFallback(emptyList()) {
+        platformSearchApi.searchQqMusic(trimmed, cookie = store.currentPlatformAccounts()[MusicPlatform.QQ]?.cookie.orEmpty())
+      }
+      SearchCategory.KUGOU -> withNetworkFallback(emptyList()) {
+        val accounts = store.currentPlatformAccounts()
+        val cookie = accounts[MusicPlatform.KUGOU]?.cookie?.ifBlank { null }
+          ?: accounts[MusicPlatform.KUGOU_CONCEPT]?.cookie
+        platformSearchApi.searchKugou(trimmed, cookie = cookie.orEmpty())
+      }
+      SearchCategory.KUWO -> withNetworkFallback(emptyList()) {
+        platformSearchApi.searchKuwo(trimmed, cookie = store.currentPlatformAccounts()[MusicPlatform.KUWO]?.cookie.orEmpty())
+      }
       SearchCategory.INSTRUMENTAL -> openSourcesApi.searchArchiveInstrumental(trimmed)
       SearchCategory.RADIO -> openSourcesApi.searchRadioStations(trimmed)
       SearchCategory.ALL -> coroutineScope {
@@ -383,7 +422,7 @@ class MusicRepository(
     val key = songStorageKey(song)
     if (!forceRefresh) lyricsCache[key]?.let { return it }
     val lyrics = withNetworkFallback(emptyList()) {
-      api.fetchLyrics(song, store.currentNetEaseAccount().cookie)
+      api.fetchCatalogLyrics(song, store.currentNetEaseAccount().cookie)
     }
     currentCoroutineContext().ensureActive()
     if (lyrics.isNotEmpty()) lyricsCache[key] = lyrics

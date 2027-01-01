@@ -2,7 +2,9 @@ package com.utsusemi.echo.ui.search
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,19 +34,24 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.utsusemi.echo.model.MusicPlatform
 import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.isLiveRadio
 import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.SearchUiState
+import com.utsusemi.echo.ui.components.AmbientBackground
 import com.utsusemi.echo.ui.components.CircleGlassButton
 import com.utsusemi.echo.ui.components.EmptyState
 import com.utsusemi.echo.ui.components.ErrorState
@@ -69,10 +78,18 @@ fun SearchScreen(
   onToggleFavorite: (Song) -> Unit,
   onAddToPlaylist: (Song) -> Unit,
   modifier: Modifier = Modifier,
+  loggedInPlatforms: Set<MusicPlatform> = emptySet(),
   onArtistClick: (Song) -> Unit = {},
   onSelectCategory: (SearchCategory) -> Unit = {},
 ) {
   val keyboard = LocalSoftwareKeyboardController.current
+  val platformTabs = platformSearchTabs(EchoTheme.palette.accent, loggedInPlatforms)
+
+  LaunchedEffect(platformTabs, uiState.category) {
+    if (platformTabs.none { it.category == uiState.category }) {
+      onSelectCategory(SearchCategory.ALL)
+    }
+  }
 
   Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
     Row(
@@ -106,15 +123,17 @@ fun SearchScreen(
       )
     }
 
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    LazyRow(
+      modifier = Modifier.fillMaxWidth(),
+      contentPadding = PaddingValues(horizontal = 20.dp),
+      horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-      searchCategories.forEach { category ->
-        GlassChip(
-          text = categoryLabel(category),
-          onClick = { onSelectCategory(category) },
-          selected = uiState.category == category,
+      items(platformTabs, key = { it.category }) { tab ->
+        PlatformSearchTab(
+          label = categoryLabel(tab.category),
+          dotColor = tab.dotColor,
+          selected = uiState.category == tab.category,
+          onClick = { onSelectCategory(tab.category) },
         )
       }
     }
@@ -198,7 +217,7 @@ fun SearchScreen(
             if (isRadio && uiState.query.isBlank()) {
               "音乐电台 · ${uiState.results.size} 个"
             } else {
-              "搜索结果 · ${uiState.results.size} 首"
+              "${categoryLabel(uiState.category)} · 找到 ${uiState.results.size} 首"
             },
           color = EchoTheme.palette.textSecondary,
           style = MaterialTheme.typography.labelMedium,
@@ -225,17 +244,82 @@ fun SearchScreen(
   }
 }
 
-/** The three user-facing search scopes, in display order. */
-private val searchCategories: List<SearchCategory> =
-  listOf(SearchCategory.ALL, SearchCategory.INSTRUMENTAL, SearchCategory.RADIO)
+/** One platform tab of the switcher: which category it selects and its signature dot color. */
+private data class PlatformTabSpec(val category: SearchCategory, val dotColor: Color)
 
-/** Jargon-free chip labels; upstream provider names must never reach the UI. */
+/**
+ * The user-facing search scopes, in display order: built-in scopes are always visible, while
+ * platform tabs appear dynamically once their corresponding platform account is logged in.
+ */
+private fun platformSearchTabs(
+  accent: Color,
+  loggedInPlatforms: Set<MusicPlatform>,
+): List<PlatformTabSpec> =
+  buildList {
+    add(PlatformTabSpec(SearchCategory.ALL, accent))
+    if (MusicPlatform.NETEASE in loggedInPlatforms) {
+      add(PlatformTabSpec(SearchCategory.NETEASE, Color(0xFFE60026)))
+    }
+    if (MusicPlatform.KUGOU in loggedInPlatforms || MusicPlatform.KUGOU_CONCEPT in loggedInPlatforms) {
+      add(PlatformTabSpec(SearchCategory.KUGOU, Color(0xFF2D8CF0)))
+    }
+    if (MusicPlatform.KUWO in loggedInPlatforms) {
+      add(PlatformTabSpec(SearchCategory.KUWO, Color(0xFFF5B700)))
+    }
+    if (MusicPlatform.QQ in loggedInPlatforms) {
+      add(PlatformTabSpec(SearchCategory.QQ, Color(0xFF1EC96F)))
+    }
+    add(PlatformTabSpec(SearchCategory.INSTRUMENTAL, Color(0xFFB39DDB)))
+    add(PlatformTabSpec(SearchCategory.RADIO, Color(0xFF00D1B2)))
+  }
+
+/** Jargon-free tab labels; upstream provider names must never reach the UI. */
 private fun categoryLabel(category: SearchCategory): String =
   when (category) {
     SearchCategory.ALL -> "综合"
+    SearchCategory.NETEASE -> "网易云"
+    SearchCategory.KUGOU -> "酷狗"
+    SearchCategory.KUWO -> "酷我"
+    SearchCategory.QQ -> "QQ音乐"
     SearchCategory.INSTRUMENTAL -> "纯音乐"
     SearchCategory.RADIO -> "音乐电台"
   }
+
+/** Colored-dot platform tab: dot + label, with an underline bar while selected. */
+@Composable
+private fun PlatformSearchTab(
+  label: String,
+  dotColor: Color,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  val palette = EchoTheme.palette
+  Column(
+    modifier = Modifier.clickable(onClick = onClick).padding(vertical = 6.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+      Text(
+        text = label,
+        color = if (selected) palette.textPrimary else palette.textSecondary,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      )
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    Box(
+      modifier =
+        Modifier.width(24.dp)
+          .height(2.5.dp)
+          .clip(RoundedCornerShape(percent = 50))
+          .background(if (selected) dotColor else Color.Transparent)
+    )
+  }
+}
 
 @Composable
 private fun SearchInput(
@@ -301,24 +385,83 @@ private fun ChipFlow(items: List<String>, onClick: (String) -> Unit) {
   }
 }
 
+/** Realistic NetEase results for the preview, matching the "周杰伦" sample query. */
+private val previewNeteaseResults: List<Song> =
+  listOf(
+    Song(
+      id = "186016",
+      title = "晴天",
+      artist = "周杰伦",
+      album = "叶惠美",
+      coverUrl = "https://p1.music.126.net/sample-cover-1.jpg",
+      durationMs = 269_000L,
+    ),
+    Song(
+      id = "186020",
+      title = "稻香",
+      artist = "周杰伦",
+      album = "魔杰座",
+      coverUrl = "https://p1.music.126.net/sample-cover-2.jpg",
+      durationMs = 223_000L,
+    ),
+    Song(
+      id = "186024",
+      title = "七里香",
+      artist = "周杰伦",
+      album = "七里香",
+      coverUrl = "https://p1.music.126.net/sample-cover-3.jpg",
+      durationMs = 299_000L,
+    ),
+    Song(
+      id = "186028",
+      title = "夜曲",
+      artist = "周杰伦",
+      album = "十一月的萧邦",
+      coverUrl = "https://p1.music.126.net/sample-cover-4.jpg",
+      durationMs = 227_000L,
+    ),
+    Song(
+      id = "186032",
+      title = "青花瓷",
+      artist = "周杰伦",
+      album = "我很忙",
+      coverUrl = "https://p1.music.126.net/sample-cover-5.jpg",
+      durationMs = 239_000L,
+    ),
+  )
+
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
 fun SearchScreenPreview() {
   KongchanYuxiangTheme {
-    SearchScreen(
-      uiState = SearchUiState(query = "ヨルシカ", results = SampleData.songs),
-      history = listOf("ヨルシカ", "米津玄師"),
-      hotKeywords = listOf("高橋優", "シャイトープ", "哭泣少女乐队", "周杰伦", "米津玄師", "毛不易"),
-      favorites = SampleData.favoriteKeys,
-      onBack = {},
-      onQueryChange = {},
-      onSubmit = {},
-      onClearHistory = {},
-      onPlaySong = { _, _ -> },
-      onToggleFavorite = {},
-      onAddToPlaylist = {},
-      onArtistClick = {},
-      onSelectCategory = {},
-    )
+    AmbientBackground {
+      SearchScreen(
+        uiState =
+          SearchUiState(
+            query = "周杰伦",
+            results = previewNeteaseResults,
+            category = SearchCategory.NETEASE,
+          ),
+        history = listOf("周杰伦", "ヨルシカ", "米津玄師"),
+        hotKeywords = listOf("高橋優", "シャイトープ", "哭泣少女乐队", "周杰伦", "米津玄師", "毛不易"),
+        favorites = SampleData.favoriteKeys,
+        onBack = {},
+        onQueryChange = {},
+        onSubmit = {},
+        onClearHistory = {},
+        onPlaySong = { _, _ -> },
+        onToggleFavorite = {},
+        onAddToPlaylist = {},
+        loggedInPlatforms =
+          setOf(
+            MusicPlatform.NETEASE,
+            MusicPlatform.KUGOU,
+            MusicPlatform.KUWO,
+            MusicPlatform.QQ,
+          ),
+        onArtistClick = {},
+        onSelectCategory = {},
+      )
+    }
   }
 }

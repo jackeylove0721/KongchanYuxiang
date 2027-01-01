@@ -20,6 +20,7 @@ import org.junit.Test
 class PlaybackSourcePriorityTest {
   private val song = Song("42", "Track", "Artist", "Album", "", 120_000L)
   private val audius = song.copy(source = "audius")
+  private val catalogSongs = listOf("qq", "kugou", "kuwo").map { song.copy(source = it) }
   private val source = CustomAudioSource("custom", "Custom", "https://example.org/custom/{id}")
   private val account = "/api/song/enhance/player/url"
   private val meting = "/meting/"
@@ -33,6 +34,7 @@ class PlaybackSourcePriorityTest {
   private val calls = mutableListOf<String>()
   private val clicks = mutableListOf<String>()
   private var settingsReads = 0
+  private var cookieReads = 0
   private var download: String? = null
 
   // Intercept every request, including HEAD probes. Unconfigured endpoints fail offline.
@@ -69,7 +71,7 @@ class PlaybackSourcePriorityTest {
       AppSettings(audioSourceMode = mode, playbackSourcePriority = priority)
     },
     currentCustomSources = { sources },
-    currentCookie = { cookie },
+    currentCookie = { cookieReads++; cookie },
   )
 
   @Test fun officialFirstReturnsAccountStreamEvenWithLegacyCustomMode() = runTest {
@@ -120,6 +122,34 @@ class PlaybackSourcePriorityTest {
     assertEquals(customUrl, resolver.resolve(audius))
     assertEquals(customUrl, resolver.resolve(archive))
     assertEquals(listOf(stream, "/metadata/42", stream, custom, "/metadata/42", custom), calls)
+  }
+
+  @Test fun catalogTracksTryCustomDirectlyAndUseOnlyPreviewOnMiss() = runTest {
+    for (priority in listOf(PlaybackSourcePriority.OFFICIAL_FIRST, PlaybackSourcePriority.CUSTOM_FIRST)) {
+      val resolver = resolver(priority)
+      for (track in catalogSongs) {
+        calls.clear()
+        replies[custom] = """{"url":"$customUrl"}"""
+        assertEquals(customUrl, resolver.resolve(track))
+        assertEquals(listOf(custom), calls)
+
+        calls.clear()
+        replies.remove(custom)
+        assertEquals(previewUrl, resolver.resolve(track))
+        assertEquals(listOf(custom, preview), calls)
+      }
+    }
+    assertEquals(0, cookieReads)
+  }
+
+  @Test fun catalogTracksSkipCustomAndNetEaseInOfficialOnlyMode() = runTest {
+    val resolver = resolver(PlaybackSourcePriority.OFFICIAL_ONLY)
+    for (track in catalogSongs) {
+      calls.clear()
+      assertEquals(previewUrl, resolver.resolve(track))
+      assertEquals(listOf(preview), calls)
+    }
+    assertEquals(0, cookieReads)
   }
 
   @Test fun itunesUsesItsOwnUrlAndTreatsBlankAsMissing() = runTest {
@@ -173,6 +203,7 @@ class PlaybackSourcePriorityTest {
       assertEquals(local.audioUrl, resolver.resolve(local))
       assertNull(resolver.resolve(local.copy(audioUrl = " ")))
       assertEquals(download, resolver.resolve(song))
+      for (track in catalogSongs) assertEquals(download, resolver.resolve(track))
       assertEquals(download, resolver.resolve(radio))
       download = null
       assertEquals(radio.audioUrl, resolver.resolve(radio))

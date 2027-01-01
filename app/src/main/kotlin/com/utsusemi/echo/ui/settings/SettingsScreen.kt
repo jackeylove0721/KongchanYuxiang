@@ -102,6 +102,7 @@ fun SettingsScreen(
   onSelectPlaybackSourcePriority: (PlaybackSourcePriority) -> Unit = {},
   platformAccounts: Map<MusicPlatform, PlatformAccount> = emptyMap(),
   onOpenAccountCenter: () -> Unit = onOpenNetEaseLogin,
+  onToggleAllowConcurrentPlayback: (Boolean) -> Unit = {},
 ) {
   val palette = EchoTheme.palette
   var showUpdateConfigDialog by remember { mutableStateOf(false) }
@@ -215,6 +216,47 @@ fun SettingsScreen(
           subtitle = option.subtitle,
           selected = settings.playbackSourcePriority == option.priority,
           onClick = { onSelectPlaybackSourcePriority(option.priority) },
+        )
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Filled.MusicNote,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "允许与其他应用同时播放",
+              color = palette.textPrimary,
+              style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+              text = "开启后不抢占系统音频焦点，可与 B 站、视频或游戏同时出声",
+              color = palette.textTertiary,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+        }
+        Switch(
+          checked = settings.allowConcurrentPlayback,
+          onCheckedChange = onToggleAllowConcurrentPlayback,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = palette.accent,
+              checkedTrackColor = palette.navActivePill,
+              uncheckedThumbColor = palette.textTertiary,
+              uncheckedTrackColor = palette.glassChip,
+            ),
         )
       }
     }

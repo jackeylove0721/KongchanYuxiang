@@ -79,6 +79,8 @@ class LxScriptEngine(context: Context) {
           .put("albumName", song.album)
           .put("album", song.album)
           .put("interval", formatMmSs(song.durationMs))
+        if (song.albumId.isNotBlank()) musicInfo.put("albumId", song.albumId)
+        if (platform == "kg") musicInfo.put("hash", song.id)
         val normalizedQuality = when (val value = quality.trim().lowercase()) {
           "", "320" -> "320k"
           "128" -> "128k"

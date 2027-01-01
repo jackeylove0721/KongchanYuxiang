@@ -34,6 +34,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private const val EXTRA_MIUI_FOCUS_PARAM_MEDIA = "miui.focus.param.media"
@@ -86,6 +87,14 @@ class EchoPlaybackService : MediaSessionService() {
     mediaSession = createSession()
 
     serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    serviceScope.launch {
+      container.musicRepository.settings
+        .map { it.allowConcurrentPlayback }
+        .distinctUntilChanged()
+        .collect { allowConcurrent ->
+          exoPlayer.setAudioAttributes(audioAttributes, !allowConcurrent)
+        }
+    }
     serviceScope.launch {
       combine(
         container.musicRepository.settings,

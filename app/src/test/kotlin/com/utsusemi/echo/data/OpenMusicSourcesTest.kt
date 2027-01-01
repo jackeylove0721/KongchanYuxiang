@@ -167,15 +167,22 @@ class OpenMusicSourcesTest {
     val noise = simplified.copy(id = "4", title = "栃税協の歌（60周年記念ソング）")
     val partial = simplified.copy(id = "5", title = "我们是神的杰作 2025", album = "周杰伦")
     val primary = (1..30).map { song("netease").copy(id = it.toString()) }
-    val archive = song("archive")
+    val matchingArchive = song("archive").copy(id = "a1", title = "周杰伦钢琴版")
+    val noisyArchive = song("archive").copy(id = "a2", title = "211106 XZSavoy 23", artist = "Timothy Kao 高阿丹")
     val candidates = listOf(noise, scattered, simplified, partial, traditional, simplified)
     for (query in listOf("周杰伦", "周・傑 倫")) {
       assertEquals(
-        listOf(simplified, traditional, scattered, archive) + primary,
-        mergeUnifiedSearchResults(primary, candidates, listOf(archive), query),
+        listOf(simplified, traditional, scattered, matchingArchive) + primary,
+        mergeUnifiedSearchResults(primary, candidates, listOf(noisyArchive, matchingArchive), query),
       )
     }
     assertEquals(listOf(traditional), mergeUnifiedSearchResults(emptyList(), candidates, emptyList(), "发如雪"))
+    // Regression: searching 高橋優 must drop unrelated single-char Archive hits like Timothy Kao 高阿丹.
+    val takahashiPrimary = listOf(song("netease").copy(id = "t1", title = "ヤキモチ", artist = "高橋優"))
+    assertEquals(
+      takahashiPrimary,
+      mergeUnifiedSearchResults(takahashiPrimary, emptyList(), listOf(noisyArchive), "高橋優"),
+    )
   }
 
   @Test fun latinSearchRanksPhrasesAboveSplitTokensAndRejectsSingleTokenNoise() {

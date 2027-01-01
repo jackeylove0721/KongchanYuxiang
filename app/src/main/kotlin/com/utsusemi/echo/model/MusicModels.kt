@@ -31,6 +31,10 @@ fun Song.isLocalFile(): Boolean = source == "local"
 @Serializable
 enum class SearchCategory {
   ALL,
+  NETEASE,
+  QQ,
+  KUGOU,
+  KUWO,
   INSTRUMENTAL,
   RADIO,
 }
@@ -325,6 +329,7 @@ data class AppSettings(
   val ignoredUpdateTag: String = "",
   val receiveBetaUpdates: Boolean = false,
   val playbackSourcePriority: PlaybackSourcePriority = PlaybackSourcePriority.OFFICIAL_FIRST,
+  val allowConcurrentPlayback: Boolean = false,
 )
 
 data class AppReleaseInfo(
