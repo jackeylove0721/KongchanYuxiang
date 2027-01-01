@@ -1,6 +1,10 @@
 package com.utsusemi.echo.ui.account
 
+import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -22,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -57,10 +61,10 @@ import com.utsusemi.echo.ui.components.CircleGlassButton
 import com.utsusemi.echo.ui.theme.EchoTheme
 import com.utsusemi.echo.ui.theme.KongchanYuxiangTheme
 
-/** Standard desktop Chrome UA, so desktop QR login pages render correctly inside the WebView. */
+/** Standard desktop Chrome UA, so desktop web login pages render correctly inside the WebView. */
 private const val DESKTOP_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-    "Chrome/126.0.0.0 Safari/537.36"
+    "Chrome/131.0.0.0 Safari/537.36"
 
 /** Login methods offered by [PlatformLoginScreen]. */
 private enum class PlatformLoginTab(val label: String) {
@@ -83,10 +87,11 @@ fun PlatformLoginScreen(
   val palette = EchoTheme.palette
   val spec = remember(platform) { MusicPlatformCatalog.specOf(platform) }
   var tab by remember { mutableStateOf(PlatformLoginTab.WEB) }
+  var clearCacheNonce by remember { mutableStateOf(0) }
 
   Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -101,16 +106,20 @@ fun PlatformLoginScreen(
         style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.Bold,
       )
-      CircleGlassButton(
-        icon = Icons.Filled.Edit,
-        contentDescription = "手动 Cookie",
-        onClick = { tab = PlatformLoginTab.MANUAL },
-        tint = palette.accent,
-      )
+      if (tab == PlatformLoginTab.WEB) {
+        CircleGlassButton(
+          icon = Icons.Filled.Refresh,
+          contentDescription = "清缓存重登",
+          onClick = { clearCacheNonce++ },
+          tint = palette.accent,
+        )
+      } else {
+        Spacer(modifier = Modifier.size(40.dp))
+      }
     }
 
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -119,13 +128,14 @@ fun PlatformLoginScreen(
       }
     }
 
-    Spacer(modifier = Modifier.height(12.dp))
+    Spacer(modifier = Modifier.height(8.dp))
 
     when (tab) {
       PlatformLoginTab.WEB ->
         PlatformWebLoginPanel(
           spec = spec,
           existingAccount = existingAccount,
+          clearCacheNonce = clearCacheNonce,
           onLoginCookie = onLoginCookie,
           modifier = Modifier.weight(1f),
         )
@@ -138,18 +148,19 @@ fun PlatformLoginScreen(
         )
     }
 
-    Spacer(modifier = Modifier.height(16.dp))
+    Spacer(modifier = Modifier.height(10.dp))
   }
 }
 
 // ---------------------------------------------------------------------------------------------
-// WebView login
+// WebView login (desktop mode only — mobile sites of these platforms omit web login entries)
 // ---------------------------------------------------------------------------------------------
 
 @Composable
 private fun PlatformWebLoginPanel(
   spec: MusicPlatformSpec,
   existingAccount: PlatformAccount?,
+  clearCacheNonce: Int,
   onLoginCookie: (cookie: String, customNickname: String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -159,16 +170,26 @@ private fun PlatformWebLoginPanel(
   val currentOnLoginCookie by rememberUpdatedState(onLoginCookie)
   val currentExistingCookie by rememberUpdatedState(existingAccount?.cookie.orEmpty())
 
-  var desktopMode by remember { mutableStateOf(false) }
   var isLoading by remember { mutableStateOf(true) }
   var detectedCookie by remember { mutableStateOf<String?>(null) }
   var submittedCookie by remember { mutableStateOf<String?>(null) }
-  var mobileUserAgent by remember { mutableStateOf("") }
-  var statusMessage by remember {
-    mutableStateOf("请在下方完成" + spec.displayName + "登录，登录成功后会自动提取登录态")
-  }
+  var statusMessage by remember { mutableStateOf<String?>(null) }
 
-  val loginUrl = if (desktopMode) spec.desktopLoginUrl else spec.webLoginUrl
+  val loginUrl = spec.desktopLoginUrl
+
+  fun inspectAndSaveCookie(autoSubmit: Boolean) {
+    val merged = extractMergedCookie(spec.cookieDomains)
+    if (MusicPlatformCatalog.hasValidAuthCookie(spec.platform, merged)) {
+      detectedCookie = merged
+      statusMessage = "已检测到登录态，正在保存…"
+      if (autoSubmit && merged != submittedCookie && merged != currentExistingCookie) {
+        submittedCookie = merged
+        currentOnLoginCookie(merged, "")
+      }
+    } else if (!autoSubmit) {
+      statusMessage = "尚未检测到登录态，请先完成登录或切至「手动 Cookie」"
+    }
+  }
 
   // Never instantiate a WebView inside a @Preview: show a static glass placeholder instead.
   val webView =
@@ -179,35 +200,82 @@ private fun PlatformWebLoginPanel(
         WebView(context).apply {
           settings.javaScriptEnabled = true
           settings.domStorageEnabled = true
-          mobileUserAgent = settings.userAgentString
+          settings.userAgentString = DESKTOP_USER_AGENT
+          settings.useWideViewPort = true
+          settings.loadWithOverviewMode = true
+          settings.setSupportZoom(true)
+          settings.builtInZoomControls = true
+          settings.displayZoomControls = false
+          settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+          settings.javaScriptCanOpenWindowsAutomatically = true
+          settings.setSupportMultipleWindows(true)
           CookieManager.getInstance().setAcceptCookie(true)
           CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+          webChromeClient =
+            object : WebChromeClient() {
+              override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+              ): Boolean {
+                val mainView = view ?: return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                // Route OAuth / login popups back into the main WebView so login dialogs never vanish.
+                val popupBridge =
+                  WebView(context).apply {
+                    webViewClient =
+                      object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                          popup: WebView?,
+                          request: WebResourceRequest?,
+                        ): Boolean {
+                          val target = request?.url?.toString()
+                          if (!target.isNullOrBlank()) mainView.loadUrl(target)
+                          popup?.destroy()
+                          return true
+                        }
+                      }
+                  }
+                transport.webView = popupBridge
+                resultMsg.sendToTarget()
+                return true
+              }
+            }
           webViewClient =
             object : WebViewClient() {
               override fun onPageFinished(view: WebView?, url: String?) {
                 isLoading = false
-                val merged = extractMergedCookie(spec.cookieDomains)
-                if (MusicPlatformCatalog.hasValidAuthCookie(spec.platform, merged)) {
-                  detectedCookie = merged
-                  statusMessage = "已检测到登录态，正在保存…"
-                  if (merged != submittedCookie && merged != currentExistingCookie) {
-                    submittedCookie = merged
-                    currentOnLoginCookie(merged, "")
-                  }
-                } else {
-                  statusMessage = "尚未检测到登录态，请完成登录后重试"
-                }
+                inspectAndSaveCookie(autoSubmit = true)
+              }
+
+              override fun doUpdateVisitedHistory(
+                view: WebView?,
+                url: String?,
+                isReload: Boolean,
+              ) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                inspectAndSaveCookie(autoSubmit = true)
               }
             }
         }
       }
     }
 
-  LaunchedEffect(desktopMode, webView) {
+  LaunchedEffect(webView, loginUrl) {
     val view = webView ?: return@LaunchedEffect
     isLoading = true
-    view.settings.userAgentString =
-      if (desktopMode) DESKTOP_USER_AGENT else mobileUserAgent.ifBlank { view.settings.userAgentString }
+    view.loadUrl(loginUrl)
+  }
+
+  LaunchedEffect(clearCacheNonce) {
+    if (clearCacheNonce <= 0) return@LaunchedEffect
+    val view = webView ?: return@LaunchedEffect
+    // Only this WebView's cache and history are cleared; cookies of other platforms stay.
+    view.clearCache(true)
+    view.clearHistory()
+    isLoading = true
+    statusMessage = "已清理网页缓存，正在重新加载登录页…"
     view.loadUrl(loginUrl)
   }
 
@@ -221,51 +289,22 @@ private fun PlatformWebLoginPanel(
   }
 
   Column(modifier = modifier.fillMaxWidth()) {
-    PlatformHintBanner(text = spec.capabilitySummary, modifier = Modifier.padding(horizontal = 20.dp))
-
-    Spacer(modifier = Modifier.height(10.dp))
-
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      PlatformModeChip(text = "移动版", selected = !desktopMode, onClick = { desktopMode = false })
-      PlatformModeChip(text = "桌面版", selected = desktopMode, onClick = { desktopMode = true })
-      Spacer(modifier = Modifier.weight(1f))
-      PlatformModeChip(
-        text = "清缓存重登",
-        selected = false,
-        onClick = {
-          webView?.let { view ->
-            // Only this WebView's cache and history are cleared; cookies of other platforms stay.
-            view.clearCache(true)
-            view.clearHistory()
-            isLoading = true
-            statusMessage = "已清理网页缓存，正在重新加载登录页…"
-            view.loadUrl(loginUrl)
-          }
-        },
+    statusMessage?.let { message ->
+      PlatformStatusBanner(
+        text = message,
+        highlighted = detectedCookie != null,
+        modifier = Modifier.padding(horizontal = 16.dp),
       )
+      Spacer(modifier = Modifier.height(6.dp))
     }
 
-    Spacer(modifier = Modifier.height(10.dp))
-
-    PlatformStatusBanner(
-      text = statusMessage,
-      highlighted = detectedCookie != null,
-      modifier = Modifier.padding(horizontal = 20.dp),
-    )
-
-    Spacer(modifier = Modifier.height(10.dp))
-
-    val webShape = RoundedCornerShape(20.dp)
+    val webShape = RoundedCornerShape(14.dp)
     Box(
       modifier =
         Modifier
           .weight(1f)
           .fillMaxWidth()
-          .padding(horizontal = 12.dp)
+          .padding(horizontal = 6.dp)
           .clip(webShape)
           .border(1.dp, palette.glassBorder, webShape),
       contentAlignment = Alignment.Center,
@@ -286,13 +325,13 @@ private fun PlatformWebLoginPanel(
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
           Text(
-            text = spec.displayName + " 登录页",
+            text = spec.displayName + " 桌面登录页",
             color = palette.textSecondary,
             style = MaterialTheme.typography.titleSmall,
           )
           Spacer(modifier = Modifier.height(6.dp))
           Text(
-            text = "运行时会加载 " + loginUrl,
+            text = "运行时会以宽视口桌面版加载 " + loginUrl,
             color = palette.textTertiary,
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
@@ -301,7 +340,7 @@ private fun PlatformWebLoginPanel(
       }
     }
 
-    Spacer(modifier = Modifier.height(12.dp))
+    Spacer(modifier = Modifier.height(10.dp))
 
     AccentPillButton(
       text = "提取并保存登录态",
@@ -318,7 +357,7 @@ private fun PlatformWebLoginPanel(
           statusMessage = "还没有检测到登录态，请先完成登录或使用「手动 Cookie」"
         }
       },
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     )
   }
 }
@@ -371,6 +410,10 @@ private fun PlatformManualCookiePanel(
         .padding(horizontal = 20.dp)
         .verticalScroll(rememberScrollState())
   ) {
+    PlatformHintBanner(text = spec.capabilitySummary)
+
+    Spacer(modifier = Modifier.height(10.dp))
+
     Text(
       text = "粘贴包含 " + requiredKeys + " 的完整 Cookie 字符串。",
       color = palette.textSecondary,
@@ -487,7 +530,7 @@ private fun PlatformStatusBanner(
   modifier: Modifier = Modifier,
 ) {
   val palette = EchoTheme.palette
-  val shape = RoundedCornerShape(16.dp)
+  val shape = RoundedCornerShape(12.dp)
   Row(
     modifier =
       modifier
@@ -501,14 +544,14 @@ private fun PlatformStatusBanner(
           if (highlighted) palette.statusOk.copy(alpha = 0.4f) else palette.glassBorder,
           shape,
         )
-        .padding(horizontal = 14.dp, vertical = 10.dp),
+        .padding(horizontal = 12.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(
       text = text,
       color = if (highlighted) palette.statusOk else palette.textSecondary,
-      style = MaterialTheme.typography.labelMedium,
-      maxLines = 2,
+      style = MaterialTheme.typography.labelSmall,
+      maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
   }
@@ -520,7 +563,7 @@ fun PlatformLoginScreenPreview() {
   KongchanYuxiangTheme {
     AmbientBackground {
       PlatformLoginScreen(
-        platform = MusicPlatform.QQ,
+        platform = MusicPlatform.QISHUI,
         existingAccount = null,
         onBack = {},
         onLoginCookie = { _, _ -> },

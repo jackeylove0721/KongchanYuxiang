@@ -226,12 +226,17 @@ object MusicPlatformCatalog {
       platform = MusicPlatform.QISHUI,
       displayName = "汽水音乐",
       shortTag = "汽水",
-      webLoginUrl = "https://music.douyin.com/",
-      desktopLoginUrl = "https://music.douyin.com/",
-      cookieDomains = listOf("https://music.douyin.com", "https://douyin.com"),
+      webLoginUrl = "https://creator.douyin.com/",
+      desktopLoginUrl = "https://creator.douyin.com/",
+      cookieDomains = listOf(
+        "https://creator.douyin.com",
+        "https://www.douyin.com",
+        "https://music.douyin.com",
+        "https://douyin.com",
+      ),
       requiredCookieKeys = listOf("sessionid", "sessionid_ss", "sid_tt", "passport_auth_status"),
       cookieHint = "sessionid=xxxx; sid_tt=xxxx; ttwid=xxxx",
-      capabilitySummary = "支持抖音网页登录与手动 Cookie 保存（受风控限制，票据过期后需重新登录）",
+      capabilitySummary = "汽水音乐共用抖音账号，通过抖音官方网页登录并保存会话（票据过期后需重登）",
     ),
   )
 
