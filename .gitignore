@@ -17,3 +17,9 @@ app/build/
 .kotlin/
 app/build/
 .kotlin/
+
+# Desktop (Tauri 2 + Vite)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

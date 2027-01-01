@@ -1,0 +1,27 @@
+[package]
+name = "utsusemi-echo-desktop"
+version = "1.1.1-beta.1"
+description = "空蝉余响 · Utsusemi Echo Desktop"
+authors = ["jackeylove0721"]
+license-file = "../../LICENSE"
+edition = "2021"
+
+[lib]
+name = "utsusemi_echo_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+hostname = "0.4"
+urlencoding = "2"
+socket2 = "0.5"

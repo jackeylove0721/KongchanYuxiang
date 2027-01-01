@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -84,6 +86,9 @@ fun LibraryScreen(
   isHeartbeatLoading: Boolean = false,
   localMusicCount: Int = 0,
   onOpenLocalMusic: () -> Unit = {},
+  connectedDeviceCount: Int = 0,
+  isRemoteControlling: Boolean = false,
+  onOpenConnect: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val palette = EchoTheme.palette
@@ -109,12 +114,37 @@ fun LibraryScreen(
           style = MaterialTheme.typography.labelMedium,
         )
       }
-      CircleGlassButton(
-        icon = Icons.Filled.Add,
-        contentDescription = "新建歌单",
-        onClick = { showCreateDialog = true },
-        tint = palette.accent,
-      )
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        // LAN device button sits immediately left of the "+" button, same 40.dp glass circle.
+        Box {
+          CircleGlassButton(
+            icon = Icons.Filled.Devices,
+            contentDescription = "局域网设备互联",
+            onClick = onOpenConnect,
+            tint = if (isRemoteControlling) palette.statusOk else palette.accent,
+          )
+          if (isRemoteControlling || connectedDeviceCount > 0) {
+            Box(
+              modifier =
+                Modifier
+                  .align(Alignment.TopEnd)
+                  .offset(x = (-1).dp, y = 1.dp)
+                  .size(8.dp)
+                  .clip(RoundedCornerShape(percent = 50))
+                  .background(palette.statusOk)
+            )
+          }
+        }
+        CircleGlassButton(
+          icon = Icons.Filled.Add,
+          contentDescription = "新建歌单",
+          onClick = { showCreateDialog = true },
+          tint = palette.accent,
+        )
+      }
     }
 
     LazyColumn(
@@ -614,6 +644,7 @@ fun LibraryScreenPreview() {
         isHeartbeatLoading = false,
         localMusicCount = 6,
         onOpenLocalMusic = {},
+        connectedDeviceCount = 1,
       )
     }
   }

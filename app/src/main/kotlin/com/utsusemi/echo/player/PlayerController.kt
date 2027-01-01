@@ -96,6 +96,7 @@ class PlayerController(
   private var pendingTrack: Song? = null
   // Null when there is no pending connection or URL resolution for the selected track.
   private var pendingPlayWhenReady: Boolean? = null
+  private var pendingSeekMs: Long? = null
   private var trackLoadJob: Job? = null
   private var lyricsJob: Job? = null
   private var coverJob: Job? = null
@@ -202,6 +203,15 @@ class PlayerController(
   }
 
   fun playQueue(songs: List<Song>, startIndex: Int = 0) {
+    loadQueue(songs, startIndex, positionMs = null, autoPlay = true)
+  }
+
+  fun handoffQueue(queue: List<Song>, startIndex: Int, positionMs: Long, autoPlay: Boolean = true) {
+    if (queue.isEmpty()) return
+    loadQueue(queue, startIndex.coerceIn(0, queue.lastIndex), positionMs.coerceAtLeast(0L), autoPlay)
+  }
+
+  private fun loadQueue(songs: List<Song>, startIndex: Int, positionMs: Long?, autoPlay: Boolean) {
     if (released || startIndex !in songs.indices) return
     heartbeatJob?.cancel()
     heartbeatJob = null
@@ -214,7 +224,7 @@ class PlayerController(
       }
     }
     shuffleHistory.clear()
-    selectTrack(songs.toList(), startIndex)
+    selectTrack(songs.toList(), startIndex, autoPlay, positionMs)
   }
 
   fun insertNextInQueue(songs: List<Song>) {
@@ -280,18 +290,28 @@ class PlayerController(
     selectTrack(current.queue, index)
   }
 
-  private fun selectTrack(queue: List<Song>, index: Int, startPlayback: Boolean = true) {
+  private fun selectTrack(
+    queue: List<Song>,
+    index: Int,
+    startPlayback: Boolean = true,
+    positionMs: Long? = null,
+  ) {
     pendingTrack = null
     cancelTrackJobs()
     // Keep the previous item in the service until the replacement is ready.
     hasMediaItem = false
-    if (startPlayback) pendingPlayWhenReady = true
+    // A paused handoff still needs to prepare its item, unlike a paused queue edit.
+    val prepareItem = startPlayback || positionMs != null
+    if (prepareItem) pendingPlayWhenReady = startPlayback
+    pendingSeekMs = positionMs
+    if (!startPlayback) controller?.pause()
     val song = queue[index]
     _state.value = PlaybackState(
       currentSong = song,
       queue = queue,
       currentIndex = index,
-      isBuffering = startPlayback,
+      isBuffering = prepareItem,
+      positionMs = positionMs ?: 0L,
       durationMs = song.durationMs.coerceAtLeast(0L),
       playMode = state.value.playMode,
       isHeartbeatLoading = state.value.isHeartbeatLoading,
@@ -299,10 +319,7 @@ class PlayerController(
       sleepTimerStopAfterTrack = state.value.sleepTimerStopAfterTrack,
     )
 
-    if (!startPlayback) {
-      controller?.pause()
-      return
-    }
+    if (!prepareItem) return
 
     val connected = controller
     if (connected == null) {
@@ -339,7 +356,10 @@ class PlayerController(
         val playWhenReady = pendingPlayWhenReady == true
         pendingPlayWhenReady = null
         if (!playWhenReady) connected.pause()
-        connected.setMediaItem(mediaItem)
+        // Media3 applies this initial seek as part of preparing the replacement item.
+        val startMs = pendingSeekMs
+        pendingSeekMs = null
+        if (startMs == null) connected.setMediaItem(mediaItem) else connected.setMediaItem(mediaItem, startMs)
         hasMediaItem = true
         connected.prepare()
         if (playWhenReady) connected.play()
@@ -460,10 +480,30 @@ class PlayerController(
     return song.id == current.id && song.source == current.source
   }
 
+  fun play() {
+    val current = state.value
+    if (released || current.currentSong == null) return
+    if (pendingPlayWhenReady != null) {
+      pendingPlayWhenReady = true
+      return
+    }
+    val connected = controller
+    if (connected == null || !hasMediaItem || connected.playerError != null) {
+      if (!current.isBuffering) playQueueIndex(current.currentIndex)
+      return
+    }
+    if (connected.playbackState == Player.STATE_ENDED) connected.seekTo(0L)
+    connected.play()
+    updatePlayerState(connected)
+  }
+
   fun pause() {
     if (released) return
     if (pendingPlayWhenReady != null) pendingPlayWhenReady = false
-    controller?.pause()
+    controller?.let {
+      it.pause()
+      updatePlayerState(it)
+    }
   }
 
   fun setSleepTimerMinutes(minutes: Int) {
@@ -503,24 +543,13 @@ class PlayerController(
   }
 
   fun togglePlayPause() {
-    val current = state.value
-    if (released || current.currentSong == null) return
+    if (released || state.value.currentSong == null) return
     val connected = controller
-    pendingPlayWhenReady?.let { playWhenReady ->
-      pendingPlayWhenReady = !playWhenReady
-      if (playWhenReady) connected?.pause()
-      return
-    }
-    if (connected == null || !hasMediaItem || connected.playerError != null) {
-      if (!current.isBuffering) playQueueIndex(current.currentIndex)
-      return
-    }
-    if (connected.playWhenReady && connected.playbackState != Player.STATE_ENDED) {
-      connected.pause()
-    } else {
-      if (connected.playbackState == Player.STATE_ENDED) connected.seekTo(0L)
-      connected.play()
-    }
+    val shouldPause = pendingPlayWhenReady ?: (
+      hasMediaItem && connected != null && connected.playerError == null &&
+        connected.playWhenReady && connected.playbackState != Player.STATE_ENDED
+      )
+    if (shouldPause) pause() else play()
   }
 
   fun canSkipNext(current: PlaybackState = state.value): Boolean =
@@ -564,6 +593,12 @@ class PlayerController(
   }
 
   fun seekTo(positionMs: Long) {
+    if (pendingPlayWhenReady != null) {
+      val position = positionMs.coerceAtLeast(0L)
+      pendingSeekMs = position
+      _state.update { it.copy(positionMs = position) }
+      return
+    }
     val connected = controller ?: return
     if (!hasMediaItem) return
     val duration = connected.duration
@@ -728,11 +763,13 @@ class PlayerController(
 
   private fun showPlaybackError(message: String) {
     pendingPlayWhenReady = null
+    pendingSeekMs = null
     _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = message) }
   }
 
   private fun cancelTrackJobs() {
     pendingPlayWhenReady = null
+    pendingSeekMs = null
     trackLoadJob?.cancel()
     lyricsJob?.cancel()
     coverJob?.cancel()
@@ -755,6 +792,7 @@ class PlayerController(
     released = true
     pendingTrack = null
     pendingPlayWhenReady = null
+    pendingSeekMs = null
     shuffleHistory.clear()
     sleepTimerJob?.cancel()
     sleepTimerJob = null

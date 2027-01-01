@@ -59,6 +59,7 @@ import com.utsusemi.echo.ui.components.AddToPlaylistSheet
 import com.utsusemi.echo.ui.components.AppUpdateDialog
 import com.utsusemi.echo.ui.components.AmbientBackground
 import com.utsusemi.echo.ui.components.ArtistPickerSheet
+import com.utsusemi.echo.ui.components.EchoConnectSheet
 import com.utsusemi.echo.ui.components.FloatingBottomNavBar
 import com.utsusemi.echo.ui.components.FloatingMiniPlayer
 import com.utsusemi.echo.ui.components.LocalCustomCovers
@@ -145,8 +146,11 @@ fun MainNavigation(
   val qrState by settingsViewModel.qrState.collectAsStateWithLifecycle()
   val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
 
+  val connectState by container.echoConnectManager.uiState.collectAsStateWithLifecycle()
+
   var showFullPlayer by remember { mutableStateOf(false) }
   var showQueueSheet by remember { mutableStateOf(false) }
+  var showConnectSheet by remember { mutableStateOf(false) }
   var songForPlaylist by remember { mutableStateOf<Song?>(null) }
   var artistsForPicker by remember { mutableStateOf<List<ArtistRef>>(emptyList()) }
   var activeMv by remember { mutableStateOf<SongMvInfo?>(null) }
@@ -353,6 +357,12 @@ fun MainNavigation(
                         isHeartbeatLoading = playbackState.isHeartbeatLoading,
                         localMusicCount = downloadedTracks.size + deviceLocalSongs.size,
                         onOpenLocalMusic = { backStack.add(LocalMusic) },
+                        connectedDeviceCount = connectState.peers.size,
+                        isRemoteControlling = connectState.activePeerId != null,
+                        onOpenConnect = {
+                          container.echoConnectManager.refreshPeers()
+                          showConnectSheet = true
+                        },
                       )
                     2 ->
                       SettingsScreen(
@@ -753,6 +763,33 @@ fun MainNavigation(
         },
         onRemoveIndex = { index -> player.removeFromQueue(index) },
       )
+
+      if (showConnectSheet) {
+        EchoConnectSheet(
+          connectState = connectState,
+          localNowPlayingTitle = playbackState.currentSong?.title.orEmpty(),
+          localNowPlayingArtist = playbackState.currentSong?.artist.orEmpty(),
+          localIsPlaying = playbackState.isPlaying,
+          onDismiss = { showConnectSheet = false },
+          onToggleEnabled = { enabled -> container.echoConnectManager.setEnabled(enabled) },
+          onRefresh = { container.echoConnectManager.refreshPeers() },
+          onSelectPeer = { peerId -> container.echoConnectManager.selectPeer(peerId) },
+          onTransferToPeer = { peer ->
+            container.echoConnectManager.transferPlaybackToPeer(peer) { _, message -> notify(message) }
+          },
+          onPullFromPeer = { peer ->
+            container.echoConnectManager.pullPlaybackFromPeer(peer) { _, message -> notify(message) }
+          },
+          onSendCommand = { peer, action, positionMs, volume ->
+            container.echoConnectManager.sendRemoteCommand(peer, action, positionMs, volume) { _, message ->
+              notify(message)
+            }
+          },
+          onConnectManual = { address ->
+            container.echoConnectManager.connectManualPeer(address) { _, message -> notify(message) }
+          },
+        )
+      }
 
       ArtistPickerSheet(
         artists = artistsForPicker,

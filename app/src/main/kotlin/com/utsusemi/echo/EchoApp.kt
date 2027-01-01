@@ -2,6 +2,7 @@ package com.utsusemi.echo
 
 import android.app.Application
 import android.content.Context
+import com.utsusemi.echo.connect.EchoConnectManager
 import com.utsusemi.echo.data.MusicRepository
 import com.utsusemi.echo.data.local.LocalMusicScanner
 import com.utsusemi.echo.data.local.SongDownloadManager
@@ -34,5 +35,6 @@ class AppContainer(context: Context) {
     downloadManager = SongDownloadManager(appContext, store),
   )
   val playerController = PlayerController(appContext, musicRepository)
+  val echoConnectManager = EchoConnectManager(appContext, playerController)
   val updateChecker = AppUpdateChecker()
 }
