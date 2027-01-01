@@ -34,6 +34,8 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.utsusemi.echo.model.ArtistRef
+import com.utsusemi.echo.model.MusicPlatform
+import com.utsusemi.echo.model.MusicPlatformCatalog
 import com.utsusemi.echo.model.PlayMode
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.SongMvInfo
@@ -49,7 +51,9 @@ import com.utsusemi.echo.ui.PlaylistDetailViewModel
 import com.utsusemi.echo.ui.SearchViewModel
 import com.utsusemi.echo.ui.SettingsViewModel
 import com.utsusemi.echo.ui.UpdateUiState
+import com.utsusemi.echo.ui.account.AccountCenterScreen
 import com.utsusemi.echo.ui.account.NetEaseLoginScreen
+import com.utsusemi.echo.ui.account.PlatformLoginScreen
 import com.utsusemi.echo.ui.artist.ArtistDetailScreen
 import com.utsusemi.echo.ui.components.AddToPlaylistSheet
 import com.utsusemi.echo.ui.components.AppUpdateDialog
@@ -134,6 +138,7 @@ fun MainNavigation(
   val customCovers by settingsViewModel.customCovers.collectAsStateWithLifecycle()
   val customSources by settingsViewModel.customSources.collectAsStateWithLifecycle()
   val neteaseAccount by settingsViewModel.neteaseAccount.collectAsStateWithLifecycle()
+  val platformAccounts by settingsViewModel.platformAccounts.collectAsStateWithLifecycle()
   val testingSourceId by settingsViewModel.testingSourceId.collectAsStateWithLifecycle()
   val customSourceTestResults by settingsViewModel.customSourceTestResults.collectAsStateWithLifecycle()
   val sourceActionMessage by settingsViewModel.sourceActionMessage.collectAsStateWithLifecycle()
@@ -390,6 +395,8 @@ fun MainNavigation(
                           notify("已保存更新源设置")
                         },
                         onSelectPlaybackSourcePriority = settingsViewModel::setPlaybackSourcePriority,
+                        platformAccounts = platformAccounts,
+                        onOpenAccountCenter = { backStack.add(AccountCenter) },
                       )
                   }
                 }
@@ -518,6 +525,50 @@ fun MainNavigation(
                           popBack()
                         }
                         .onFailure { notify("登录失败，请检查 Cookie 后重试") }
+                    }
+                  },
+                )
+              }
+
+              entry<AccountCenter> {
+                AccountCenterScreen(
+                  accounts = platformAccounts,
+                  onBack = ::popBack,
+                  onOpenPlatformLogin = { platform ->
+                    if (platform == MusicPlatform.NETEASE) {
+                      backStack.add(NetEaseLogin)
+                    } else {
+                      backStack.add(PlatformLogin(platform.name))
+                    }
+                  },
+                  onLogoutPlatform = { platform ->
+                    settingsViewModel.logoutPlatform(platform)
+                    notify("已退出" + MusicPlatformCatalog.specOf(platform).displayName + "账号")
+                  },
+                )
+              }
+
+              entry<PlatformLogin> { key ->
+                val platform =
+                  MusicPlatform.entries.firstOrNull { it.name == key.platformName }
+                    ?: MusicPlatform.QQ
+                PlatformLoginScreen(
+                  platform = platform,
+                  existingAccount = platformAccounts[platform],
+                  onBack = ::popBack,
+                  onLoginCookie = { cookie, nickname ->
+                    settingsViewModel.loginPlatformWithCookie(platform, cookie, nickname) { result ->
+                      result
+                        .onSuccess { account ->
+                          notify(
+                            "已登录 " +
+                              MusicPlatformCatalog.specOf(platform).displayName +
+                              "：" +
+                              account.nickname.ifBlank { "登录成功" }
+                          )
+                          popBack()
+                        }
+                        .onFailure { notify(it.message ?: "保存登录态失败") }
                     }
                   },
                 )

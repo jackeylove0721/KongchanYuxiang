@@ -9,6 +9,7 @@ import com.utsusemi.echo.data.remote.HeartbeatApiResult
 import com.utsusemi.echo.data.remote.OnlineMusicApi
 import com.utsusemi.echo.data.remote.OnlineMusicException
 import com.utsusemi.echo.data.remote.OpenMusicSourcesApi
+import com.utsusemi.echo.data.remote.PlatformAccountHelper
 import com.utsusemi.echo.data.remote.withNetworkFallback
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.ArtistProfile
@@ -19,9 +20,11 @@ import com.utsusemi.echo.model.DownloadProgress
 import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.HomeFeed
 import com.utsusemi.echo.model.LyricLine
+import com.utsusemi.echo.model.MusicPlatform
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.NetEaseQrStatus
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.PlatformAccount
 import com.utsusemi.echo.model.PlaybackSourcePriority
 import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
@@ -46,6 +49,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -231,6 +235,22 @@ internal class PlaybackUrlResolver(
   }
 }
 
+internal fun NetEaseAccount.toPlatformAccount(): PlatformAccount = PlatformAccount(
+  platform = MusicPlatform.NETEASE,
+  accountId = userId.toString(),
+  nickname = nickname,
+  avatarUrl = avatarUrl,
+  cookie = cookie,
+  statusNote = if (vipType > 0) "已登录 · 会员账号" else "已登录",
+)
+
+internal fun mergePlatformAccounts(
+  netease: NetEaseAccount,
+  accounts: Map<MusicPlatform, PlatformAccount>,
+): Map<MusicPlatform, PlatformAccount> =
+  if (netease.isLoggedIn) accounts + (MusicPlatform.NETEASE to netease.toPlatformAccount())
+  else accounts - MusicPlatform.NETEASE
+
 class MusicRepository(
   private val api: OnlineMusicApi = OnlineMusicApi(),
   private val store: UserMusicStore,
@@ -238,6 +258,7 @@ class MusicRepository(
   private val openSourcesApi: OpenMusicSourcesApi = OpenMusicSourcesApi(),
   private val localMusicScanner: LocalMusicScanner? = null,
   private val downloadManager: SongDownloadManager? = null,
+  private val platformAccountHelper: PlatformAccountHelper = PlatformAccountHelper(),
 ) {
 
   private val radioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -375,6 +396,36 @@ class MusicRepository(
       customSources = store.currentCustomSources(),
       neteaseCookie = store.currentNetEaseAccount().cookie,
     )
+
+  // ---------- platform accounts ----------
+
+  val platformAccounts: Flow<Map<MusicPlatform, PlatformAccount>> =
+    combine(store.neteaseAccount, store.platformAccounts) { netease, accounts ->
+      mergePlatformAccounts(netease, accounts)
+    }
+
+  suspend fun loginPlatformWithCookie(
+    platform: MusicPlatform,
+    rawCookie: String,
+    customNickname: String = "",
+  ): Result<PlatformAccount> {
+    if (platform == MusicPlatform.NETEASE) {
+      return loginNetEaseWithCookie(rawCookie).map { it.toPlatformAccount() }
+    }
+    return try {
+      val result = platformAccountHelper.verifyAndBuildAccount(platform, rawCookie, customNickname)
+      result.onSuccess { store.savePlatformAccount(it) }
+    } catch (exception: CancellationException) {
+      throw exception
+    } catch (exception: Exception) {
+      currentCoroutineContext().ensureActive()
+      Result.failure(exception)
+    }
+  }
+
+  suspend fun logoutPlatform(platform: MusicPlatform) {
+    if (platform == MusicPlatform.NETEASE) logoutNetEase() else store.clearPlatformAccount(platform)
+  }
 
   // ---------- netease account ----------
 

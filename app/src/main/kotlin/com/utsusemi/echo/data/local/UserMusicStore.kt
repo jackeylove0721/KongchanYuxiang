@@ -13,7 +13,9 @@ import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.CustomAudioSource
 import com.utsusemi.echo.model.CustomSourceType
 import com.utsusemi.echo.model.DownloadedTrack
+import com.utsusemi.echo.model.MusicPlatform
 import com.utsusemi.echo.model.NetEaseAccount
+import com.utsusemi.echo.model.PlatformAccount
 import com.utsusemi.echo.model.Song
 import com.utsusemi.echo.model.UserPlaylist
 import com.utsusemi.echo.model.songStorageKey
@@ -50,6 +52,7 @@ class UserMusicStore(private val context: Context) {
     val SETTINGS = stringPreferencesKey("settings")
     val CUSTOM_SOURCES = stringPreferencesKey("custom_audio_sources")
     val NETEASE_ACCOUNT = stringPreferencesKey("netease_account")
+    val PLATFORM_ACCOUNTS = stringPreferencesKey("platform_accounts")
     val CUSTOM_COVERS = stringPreferencesKey("custom_covers")
   }
 
@@ -79,6 +82,10 @@ class UserMusicStore(private val context: Context) {
 
   val neteaseAccount: Flow<NetEaseAccount> =
     preferences.map { prefs -> decodePreference(prefs, Keys.NETEASE_ACCOUNT, NetEaseAccount()) ?: NetEaseAccount() }
+
+  val platformAccounts: Flow<Map<MusicPlatform, PlatformAccount>> = preferences
+    .distinctUntilChanged { old, new -> old[Keys.PLATFORM_ACCOUNTS] == new[Keys.PLATFORM_ACCOUNTS] }
+    .map { prefs -> readPlatformAccounts(prefs).orEmpty() }
 
   val customCovers: Flow<Map<String, String>> =
     preferences.map { prefs ->
@@ -276,6 +283,29 @@ class UserMusicStore(private val context: Context) {
   }
 
   suspend fun currentNetEaseAccount(): NetEaseAccount = neteaseAccount.first()
+
+  // ---------- platform accounts ----------
+
+  private fun readPlatformAccounts(prefs: Preferences): Map<MusicPlatform, PlatformAccount>? =
+    decodePreference(prefs, Keys.PLATFORM_ACCOUNTS, emptyList<PlatformAccount>())?.associateBy { it.platform }
+
+  suspend fun currentPlatformAccounts(): Map<MusicPlatform, PlatformAccount> = platformAccounts.first()
+
+  suspend fun savePlatformAccount(account: PlatformAccount) = updatePlatformAccount(account.platform, account)
+
+  suspend fun clearPlatformAccount(platform: MusicPlatform) = updatePlatformAccount(platform, null)
+
+  private suspend fun updatePlatformAccount(platform: MusicPlatform, account: PlatformAccount?) {
+    context.dataStore.edit { prefs ->
+      val accounts = readPlatformAccounts(prefs)?.toMutableMap() ?: throw IOException("无法读取平台账号")
+      if (account == null) accounts.remove(platform) else accounts[platform] = account
+      if (accounts.isEmpty()) {
+        prefs.remove(Keys.PLATFORM_ACCOUNTS)
+      } else {
+        prefs[Keys.PLATFORM_ACCOUNTS] = json.encodeToString(accounts.values.toList())
+      }
+    }
+  }
 
   // ---------- custom covers ----------
 

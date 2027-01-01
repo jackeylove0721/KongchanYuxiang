@@ -10,6 +10,7 @@ import com.utsusemi.echo.AppContainer
 import com.utsusemi.echo.data.AppUpdateInstaller
 import com.utsusemi.echo.data.MusicRepository
 import com.utsusemi.echo.data.remote.AppUpdateChecker
+import com.utsusemi.echo.data.toPlatformAccount
 import com.utsusemi.echo.model.AppReleaseInfo
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.ArtistProfile
@@ -18,8 +19,10 @@ import com.utsusemi.echo.model.CustomAudioSource
 import com.utsusemi.echo.model.DownloadProgress
 import com.utsusemi.echo.model.DownloadedTrack
 import com.utsusemi.echo.model.HomeFeed
+import com.utsusemi.echo.model.MusicPlatform
 import com.utsusemi.echo.model.NetEaseAccount
 import com.utsusemi.echo.model.OnlinePlaylist
+import com.utsusemi.echo.model.PlatformAccount
 import com.utsusemi.echo.model.PlaybackSourcePriority
 import com.utsusemi.echo.model.SearchCategory
 import com.utsusemi.echo.model.Song
@@ -460,6 +463,8 @@ class SettingsViewModel(
     repository.customSources.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
   val neteaseAccount: StateFlow<NetEaseAccount> =
     repository.neteaseAccount.stateIn(viewModelScope, SharingStarted.Eagerly, NetEaseAccount())
+  val platformAccounts: StateFlow<Map<MusicPlatform, PlatformAccount>> =
+    repository.platformAccounts.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
   private val _qrState = MutableStateFlow<NetEaseQrUiState>(NetEaseQrUiState.Idle)
   val qrState: StateFlow<NetEaseQrUiState> = _qrState.asStateFlow()
   private val _sourceActionMessage = MutableStateFlow<String?>(null)
@@ -473,6 +478,7 @@ class SettingsViewModel(
   private val _isTesting = MutableStateFlow(false)
   val isTesting: StateFlow<Boolean> = _isTesting.asStateFlow()
   private var customSourceTestJob: Job? = null
+  private val platformLoginJobs = mutableMapOf<MusicPlatform, Job>()
   private var neteaseLoginJob: Job? = null
   private var qrLoginJob: Job? = null
   private val coverWrites = Mutex()
@@ -690,6 +696,34 @@ class SettingsViewModel(
         _testingSourceId.value = null
       }
     }
+  }
+
+  fun loginPlatformWithCookie(
+    platform: MusicPlatform,
+    rawCookie: String,
+    customNickname: String = "",
+    onDone: (Result<PlatformAccount>) -> Unit = {},
+  ) {
+    if (platform == MusicPlatform.NETEASE) {
+      loginNetEaseCookie(rawCookie) { result -> onDone(result.map { it.toPlatformAccount() }) }
+      return
+    }
+    platformLoginJobs[platform]?.cancel()
+    platformLoginJobs[platform] = viewModelScope.launch {
+      val result = repositoryResult {
+        repository.loginPlatformWithCookie(platform, rawCookie, customNickname).getOrThrow()
+      }
+      onDone(result)
+    }
+  }
+
+  fun logoutPlatform(platform: MusicPlatform) {
+    if (platform == MusicPlatform.NETEASE) {
+      logoutNetEase()
+      return
+    }
+    platformLoginJobs.remove(platform)?.cancel()
+    writeToStore { repository.logoutPlatform(platform) }
   }
 
   fun loginNetEaseCookie(rawCookie: String, onDone: (Result<NetEaseAccount>) -> Unit = {}) {

@@ -58,7 +58,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.utsusemi.echo.model.AppSettings
 import com.utsusemi.echo.model.NetEaseAccount
+import com.utsusemi.echo.model.MusicPlatform
+import com.utsusemi.echo.model.MusicPlatformCatalog
 import com.utsusemi.echo.model.PlaybackSourcePriority
+import com.utsusemi.echo.model.PlatformAccount
 import com.utsusemi.echo.player.FluidCloudLyricHelper
 import com.utsusemi.echo.ui.SampleData
 import com.utsusemi.echo.ui.UpdateUiState
@@ -97,9 +100,32 @@ fun SettingsScreen(
   onToggleReceiveBetaUpdates: (Boolean) -> Unit = {},
   onSaveUpdateConfig: (String, String) -> Unit = { _, _ -> },
   onSelectPlaybackSourcePriority: (PlaybackSourcePriority) -> Unit = {},
+  platformAccounts: Map<MusicPlatform, PlatformAccount> = emptyMap(),
+  onOpenAccountCenter: () -> Unit = onOpenNetEaseLogin,
 ) {
   val palette = EchoTheme.palette
   var showUpdateConfigDialog by remember { mutableStateOf(false) }
+  val totalPlatformCount = MusicPlatformCatalog.allSpecs.size
+  val loggedInPlatforms =
+    remember(platformAccounts, neteaseAccount) {
+      val fromAccounts = platformAccounts.filterValues { it.isLoggedIn }
+      when {
+        fromAccounts.isNotEmpty() -> fromAccounts
+        neteaseAccount.isLoggedIn ->
+          mapOf(
+            MusicPlatform.NETEASE to
+              PlatformAccount(
+                platform = MusicPlatform.NETEASE,
+                accountId = neteaseAccount.userId.toString(),
+                nickname = neteaseAccount.nickname,
+                avatarUrl = neteaseAccount.avatarUrl,
+                cookie = neteaseAccount.cookie,
+              )
+          )
+        else -> emptyMap()
+      }
+    }
+  val loggedInCount = loggedInPlatforms.size
   val detectedPlatformName =
     remember {
       FluidCloudLyricHelper.platformDisplayName(
@@ -140,18 +166,20 @@ fun SettingsScreen(
 
     AccountCard(
       account = neteaseAccount,
-      onOpenLogin = onOpenNetEaseLogin,
-      onLogout = onLogoutNetEase,
+      loggedInPlatforms = loggedInPlatforms,
+      loggedInCount = loggedInCount,
+      totalPlatformCount = totalPlatformCount,
+      onOpenAccountCenter = onOpenAccountCenter,
     )
     Spacer(modifier = Modifier.height(14.dp))
 
     SettingsGroup(title = "音源与账号") {
       ActionRow(
         icon = Icons.Filled.AccountCircle,
-        title = "音乐平台账号（网易云音乐登录）",
-        subtitle =
-          if (neteaseAccount.isLoggedIn) "已登录，可使用账号音质与歌单" else "登录后解锁账号音质与个人歌单",
-        onClick = onOpenNetEaseLogin,
+        title =
+          "音乐平台账号中心（已登录 " + loggedInCount + " / " + totalPlatformCount + "）",
+        subtitle = "管理网易云、QQ、酷我、酷狗、概念版、汽水账号",
+        onClick = onOpenAccountCenter,
       )
       Spacer(modifier = Modifier.height(8.dp))
       ActionRow(
@@ -520,20 +548,36 @@ fun SettingsScreen(
 @Composable
 private fun AccountCard(
   account: NetEaseAccount,
-  onOpenLogin: () -> Unit,
-  onLogout: () -> Unit,
+  loggedInPlatforms: Map<MusicPlatform, PlatformAccount>,
+  loggedInCount: Int,
+  totalPlatformCount: Int,
+  onOpenAccountCenter: () -> Unit,
 ) {
   val palette = EchoTheme.palette
-  GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+  val neteasePlatform = loggedInPlatforms[MusicPlatform.NETEASE]
+  val primaryPlatform = neteasePlatform ?: loggedInPlatforms.values.firstOrNull()
+  val avatarUrl = primaryPlatform?.avatarUrl.orEmpty()
+  val displayName =
+    when {
+      neteasePlatform != null ->
+        account.nickname.ifBlank { neteasePlatform.nickname }.ifBlank { "网易云音乐用户" }
+      primaryPlatform != null ->
+        primaryPlatform.nickname.ifBlank { primaryPlatform.accountId }.ifBlank { "已登录平台账号" }
+      else -> "空蝉余响 · Utsusemi"
+    }
+  GlassCard(
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenAccountCenter),
+    contentPadding = PaddingValues(18.dp),
+  ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Box(
         modifier = Modifier.size(52.dp).clip(CircleShape).background(palette.navActivePill),
         contentAlignment = Alignment.Center,
       ) {
-        if (account.isLoggedIn && account.avatarUrl.isNotBlank()) {
+        if (avatarUrl.isNotBlank()) {
           AsyncImage(
-            model = account.avatarUrl,
-            contentDescription = account.nickname,
+            model = avatarUrl,
+            contentDescription = displayName,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize().clip(CircleShape),
           )
@@ -549,24 +593,23 @@ private fun AccountCard(
       Spacer(modifier = Modifier.width(14.dp))
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text =
-            if (account.isLoggedIn) account.nickname.ifBlank { "网易云音乐用户" }
-            else "空蝉余响 · Utsusemi",
+          text = displayName,
           color = palette.textPrimary,
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
         )
         Text(
-          text = if (account.isLoggedIn) "网易云音乐已登录" else "点击登录网易云音乐账号",
-          color = if (account.isLoggedIn) palette.statusOk else palette.textTertiary,
+          text =
+            if (loggedInCount > 0) {
+              "已登录 " + loggedInCount + " / " + totalPlatformCount + " 个音乐平台"
+            } else {
+              "点击进入音乐平台账号中心"
+            },
+          color = if (loggedInCount > 0) palette.statusOk else palette.textTertiary,
           style = MaterialTheme.typography.bodySmall,
-          modifier =
-            if (account.isLoggedIn) Modifier else Modifier.clickable(onClick = onOpenLogin),
         )
       }
-      if (account.isLoggedIn) {
-        AccentPillButton(text = "退出登录", onClick = onLogout)
-      }
+      AccentPillButton(text = "账号中心", onClick = onOpenAccountCenter)
     }
   }
 }
@@ -721,6 +764,23 @@ fun SettingsScreenPreview() {
         customCoverCount = 3,
         onClearCustomCovers = {},
         onSelectPlaybackSourcePriority = {},
+        platformAccounts =
+          mapOf(
+            MusicPlatform.NETEASE to
+              PlatformAccount(
+                platform = MusicPlatform.NETEASE,
+                accountId = "123456789",
+                nickname = "空蝉",
+                cookie = "MUSIC_U=demo",
+              ),
+            MusicPlatform.QQ to
+              PlatformAccount(
+                platform = MusicPlatform.QQ,
+                accountId = "888888",
+                nickname = "余响",
+                cookie = "qqmusic_key=demo",
+              ),
+          ),
       )
     }
   }
